@@ -101,7 +101,7 @@
 //#include "paging/460/PPCPagingMethod460.h"
 
 
-#define TRACE_VM_TMAP
+//#define TRACE_VM_TMAP
 #ifdef TRACE_VM_TMAP
 #	define TRACE(x...) dprintf(x)
 #else

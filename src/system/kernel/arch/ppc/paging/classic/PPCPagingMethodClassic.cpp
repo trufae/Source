@@ -57,7 +57,8 @@ map_iospace_chunk(addr_t va, phys_addr_t pa, uint32 flags)
 	if (va < sIOSpaceBase || va >= (sIOSpaceBase + IOSPACE_SIZE))
 		panic("map_iospace_chunk: passed invalid va 0x%lx\n", va);
 
-	// map the pages
+	// A recycled slot still contains the previous chunk's hash entries.
+	ppc_unmap_address_range(va, IOSPACE_CHUNK_SIZE);
 	return ppc_map_address_range(va, pa, IOSPACE_CHUNK_SIZE);
 }
 
@@ -249,7 +250,7 @@ PPCPagingMethodClassic::MapEarly(kernel_args* args, addr_t virtualAddress,
 			continue;
 
 		FillPageTableEntry(&group->entry[i], virtualSegmentID,
-			virtualAddress, physicalAddress, PTE_READ_WRITE, 0, false);
+			virtualAddress, physicalAddress, 0, 0, false);
 		return B_OK;
 	}
 
@@ -261,7 +262,7 @@ PPCPagingMethodClassic::MapEarly(kernel_args* args, addr_t virtualAddress,
 			continue;
 
 		FillPageTableEntry(&group->entry[i], virtualSegmentID,
-			virtualAddress, physicalAddress, PTE_READ_WRITE, 0, true);
+			virtualAddress, physicalAddress, 0, 0, true);
 		return B_OK;
 	}
 
