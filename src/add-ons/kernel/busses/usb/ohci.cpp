@@ -319,7 +319,7 @@ OHCI::OHCI(pci_info *info, pci_device_module_info* pci, pci_device* device, Stac
 	TRACE_ALWAYS("iospace offset: 0x%" B_PRIx32 "\n", offset);
 	fRegisterArea = map_physical_memory("OHCI memory mapped registers",
 		offset,	B_PAGE_SIZE, B_ANY_KERNEL_BLOCK_ADDRESS,
-		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA,
+		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_UNCACHED_MEMORY,
 		(void **)&fOperationalRegisters);
 	if (fRegisterArea < B_OK) {
 		TRACE_ERROR("failed to map register memory\n");
@@ -1663,7 +1663,11 @@ OHCI::_SubmitRequest(Transfer *transfer)
 		| OHCI_TD_SET_DELAY_INTERRUPT(OHCI_TD_INTERRUPT_IMMEDIATE);
 
 	generic_io_vec vector;
-	vector.base = (generic_addr_t)requestData;
+	usb_request_data setup = *requestData;
+	setup.Value = B_HOST_TO_LENDIAN_INT16(setup.Value);
+	setup.Index = B_HOST_TO_LENDIAN_INT16(setup.Index);
+	setup.Length = B_HOST_TO_LENDIAN_INT16(setup.Length);
+	vector.base = (generic_addr_t)&setup;
 	vector.length = sizeof(usb_request_data);
 	_WriteDescriptorChain(setupDescriptor, &vector, 1, false);
 
@@ -3064,14 +3068,21 @@ OHCI::_UnlockEndpoints()
 inline void
 OHCI::_WriteReg(uint32 reg, uint32 value)
 {
-	*(volatile uint32 *)(fOperationalRegisters + reg) = value;
+	*(volatile uint32 *)(fOperationalRegisters + reg) = B_HOST_TO_LENDIAN_INT32(value);
+#if defined(__powerpc__)
+	asm volatile("eieio" : : : "memory");
+#endif
 }
 
 
 inline uint32
 OHCI::_ReadReg(uint32 reg)
 {
-	return *(volatile uint32 *)(fOperationalRegisters + reg);
+	uint32 value = *(volatile uint32 *)(fOperationalRegisters + reg);
+#if defined(__powerpc__)
+	asm volatile("eieio" : : : "memory");
+#endif
+	return B_LENDIAN_TO_HOST_INT32(value);
 }
 
 
@@ -3079,10 +3090,10 @@ void
 OHCI::_PrintEndpoint(ohci_endpoint_descriptor *endpoint)
 {
 	dprintf("endpoint %p\n", endpoint);
-	dprintf("\tflags........... 0x%08" B_PRIx32 "\n", endpoint->flags);
-	dprintf("\ttail_physical... 0x%08" B_PRIx32 "\n", endpoint->tail_physical_descriptor);
-	dprintf("\thead_physical... 0x%08" B_PRIx32 "\n", endpoint->head_physical_descriptor);
-	dprintf("\tnext_physical... 0x%08" B_PRIx32 "\n", endpoint->next_physical_endpoint);
+	dprintf("\tflags........... 0x%08" B_PRIx32 "\n", (uint32)endpoint->flags);
+	dprintf("\ttail_physical... 0x%08" B_PRIx32 "\n", (uint32)endpoint->tail_physical_descriptor);
+	dprintf("\thead_physical... 0x%08" B_PRIx32 "\n", (uint32)endpoint->head_physical_descriptor);
+	dprintf("\tnext_physical... 0x%08" B_PRIx32 "\n", (uint32)endpoint->next_physical_endpoint);
 	dprintf("\tphysical........ 0x%08" B_PRIx32 "\n", endpoint->physical_address);
 	dprintf("\ttail_logical.... %p\n", endpoint->tail_logical_descriptor);
 	dprintf("\tnext_logical.... %p\n", endpoint->next_logical_endpoint);
@@ -3094,10 +3105,10 @@ OHCI::_PrintDescriptorChain(ohci_general_td *topDescriptor)
 {
 	while (topDescriptor) {
 		dprintf("descriptor %p\n", topDescriptor);
-		dprintf("\tflags........... 0x%08" B_PRIx32 "\n", topDescriptor->flags);
-		dprintf("\tbuffer_physical. 0x%08" B_PRIx32 "\n", topDescriptor->buffer_physical);
-		dprintf("\tnext_physical... 0x%08" B_PRIx32 "\n", topDescriptor->next_physical_descriptor);
-		dprintf("\tlast_byte....... 0x%08" B_PRIx32 "\n", topDescriptor->last_physical_byte_address);
+		dprintf("\tflags........... 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->flags);
+		dprintf("\tbuffer_physical. 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->buffer_physical);
+		dprintf("\tnext_physical... 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->next_physical_descriptor);
+		dprintf("\tlast_byte....... 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->last_physical_byte_address);
 		dprintf("\tphysical........ 0x%08" B_PRIx32 "\n", topDescriptor->physical_address);
 		dprintf("\tbuffer_size..... %lu\n", topDescriptor->buffer_size);
 		dprintf("\tbuffer_logical.. %p\n", topDescriptor->buffer_logical);
@@ -3113,16 +3124,16 @@ OHCI::_PrintDescriptorChain(ohci_isochronous_td *topDescriptor)
 {
 	while (topDescriptor) {
 		dprintf("iso.descriptor %p\n", topDescriptor);
-		dprintf("\tflags........... 0x%08" B_PRIx32 "\n", topDescriptor->flags);
-		dprintf("\tbuffer_pagebyte0 0x%08" B_PRIx32 "\n", topDescriptor->buffer_page_byte_0);
-		dprintf("\tnext_physical... 0x%08" B_PRIx32 "\n", topDescriptor->next_physical_descriptor);
-		dprintf("\tlast_byte....... 0x%08" B_PRIx32 "\n", topDescriptor->last_byte_address);
+		dprintf("\tflags........... 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->flags);
+		dprintf("\tbuffer_pagebyte0 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->buffer_page_byte_0);
+		dprintf("\tnext_physical... 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->next_physical_descriptor);
+		dprintf("\tlast_byte....... 0x%08" B_PRIx32 "\n", (uint32)topDescriptor->last_byte_address);
 		dprintf("\toffset:\n\t0x%04x 0x%04x 0x%04x 0x%04x\n"
 							"\t0x%04x 0x%04x 0x%04x 0x%04x\n",
-				topDescriptor->offset[0], topDescriptor->offset[1],
-				topDescriptor->offset[2], topDescriptor->offset[3],
-				topDescriptor->offset[4], topDescriptor->offset[5],
-				topDescriptor->offset[6], topDescriptor->offset[7]);
+				(uint32)topDescriptor->offset[0], (uint32)topDescriptor->offset[1],
+				(uint32)topDescriptor->offset[2], (uint32)topDescriptor->offset[3],
+				(uint32)topDescriptor->offset[4], (uint32)topDescriptor->offset[5],
+				(uint32)topDescriptor->offset[6], (uint32)topDescriptor->offset[7]);
 		dprintf("\tphysical........ 0x%08" B_PRIx32 "\n", topDescriptor->physical_address);
 		dprintf("\tbuffer_size..... %lu\n", topDescriptor->buffer_size);
 		dprintf("\tbuffer_logical.. %p\n", topDescriptor->buffer_logical);

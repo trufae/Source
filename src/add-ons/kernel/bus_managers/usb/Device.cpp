@@ -10,6 +10,7 @@
 
 #include "usb_private.h"
 
+#include <ByteOrder.h>
 #include <StackOrHeapArray.h>
 
 
@@ -54,6 +55,15 @@ Device::Device(Object* parent, int8 hubAddress, uint8 hubPort,
 	}
 
 	TRACE("full device descriptor for device %d:\n", fDeviceAddress);
+	// Root hubs synthesize descriptors in host byte order.
+	if (!fIsRootHub) {
+		fDeviceDescriptor.usb_version = B_LENDIAN_TO_HOST_INT16(fDeviceDescriptor.usb_version);
+		fDeviceDescriptor.vendor_id = B_LENDIAN_TO_HOST_INT16(fDeviceDescriptor.vendor_id);
+		fDeviceDescriptor.product_id = B_LENDIAN_TO_HOST_INT16(fDeviceDescriptor.product_id);
+		fDeviceDescriptor.device_version
+			= B_LENDIAN_TO_HOST_INT16(fDeviceDescriptor.device_version);
+	}
+
 	TRACE("\tlength:..............%d\n", fDeviceDescriptor.length);
 	TRACE("\tdescriptor_type:.....0x%04x\n", fDeviceDescriptor.descriptor_type);
 	TRACE("\tusb_version:.........0x%04x\n", fDeviceDescriptor.usb_version);
@@ -96,6 +106,9 @@ Device::Device(Object* parent, int8 hubAddress, uint8 hubPort,
 			return;
 		}
 
+		if (!fIsRootHub)
+			configDescriptor.total_length = B_LENDIAN_TO_HOST_INT16(configDescriptor.total_length);
+
 		TRACE("configuration %" B_PRId32 "\n", i);
 		TRACE("\tlength:..............%d\n", configDescriptor.length);
 		TRACE("\tdescriptor_type:.....0x%02x\n",
@@ -136,6 +149,7 @@ Device::Device(Object* parent, int8 hubAddress, uint8 hubPort,
 
 		usb_configuration_descriptor* configuration
 			= (usb_configuration_descriptor*)configData;
+		configuration->total_length = configDescriptor.total_length;
 		fConfigurations[i].descr = configuration;
 		fConfigurations[i].interface_count = configuration->number_interfaces;
 		fConfigurations[i].interface = (usb_interface_list*)malloc(
@@ -257,6 +271,11 @@ Device::Device(Object* parent, int8 hubAddress, uint8 hubPort,
 
 					usb_endpoint_descriptor* endpointDescriptor
 						= (usb_endpoint_descriptor*)descriptor;
+
+					if (!fIsRootHub) {
+						endpointDescriptor->max_packet_size
+							= B_LENDIAN_TO_HOST_INT16(endpointDescriptor->max_packet_size);
+					}
 
 					TRACE("got endpoint descriptor\n");
 					TRACE("\tlength:.............%d\n",

@@ -267,6 +267,39 @@
 #define	OHCI_PERIODIC(i)			((i) * 9 / 10)
 
 // --------------------------------
+// The controller always fetches little-endian fields. Keep its words
+// distinct from the host-only pointers and bus addresses in the same TD.
+#include <ByteOrder.h>
+
+#if B_HOST_IS_BENDIAN
+template<typename T>
+struct ohci_word {
+	T value;
+
+	operator T() const
+	{
+		return sizeof(T) == 4 ? B_LENDIAN_TO_HOST_INT32(value)
+			: B_LENDIAN_TO_HOST_INT16(value);
+	}
+
+	void operator=(T data)
+	{
+		value = sizeof(T) == 4 ? B_HOST_TO_LENDIAN_INT32(data)
+			: B_HOST_TO_LENDIAN_INT16(data);
+	}
+
+	void operator|=(T mask) { *this = T(*this) | mask; }
+	void operator&=(T mask) { *this = T(*this) & mask; }
+};
+
+typedef ohci_word<uint32> ohci_uint32;
+typedef ohci_word<uint16> ohci_uint16;
+#else
+typedef uint32 ohci_uint32;
+typedef uint16 ohci_uint16;
+#endif
+
+
 //	HCCA structure (section 4.4)
 //	256 bytes aligned
 // --------------------------------
@@ -276,9 +309,9 @@
 #define OHCI_BIGGEST_INTERVAL		32
 
 typedef struct {
-	uint32		interrupt_table[OHCI_NUMBER_OF_INTERRUPTS];
-	uint32		current_frame_number;
-	uint32		done_head;
+	ohci_uint32		interrupt_table[OHCI_NUMBER_OF_INTERRUPTS];
+	ohci_uint32		current_frame_number;
+	ohci_uint32		done_head;
 	// The following is 120 instead of 116 because the spec
 	// only specifies 252 bytes
 	uint8		reserved_for_hc[120];
@@ -297,10 +330,10 @@ typedef struct {
 
 typedef struct {
 	// Hardware part
-	uint32	flags;						// Flags field
-	uint32	tail_physical_descriptor;	// Queue tail physical pointer
-	uint32	head_physical_descriptor;	// Queue head physical pointer
-	uint32	next_physical_endpoint;		// Physical pointer to the next endpoint
+	ohci_uint32		flags;						// Flags field
+	ohci_uint32		tail_physical_descriptor;	// Queue tail physical pointer
+	ohci_uint32		head_physical_descriptor;	// Queue head physical pointer
+	ohci_uint32		next_physical_endpoint;		// Physical pointer to the next endpoint
 	// Software part
 	uint32	physical_address;			// Physical pointer to this address
 	void	*tail_logical_descriptor;	// Queue tail logical pointer
@@ -336,10 +369,10 @@ typedef struct {
 
 typedef struct {
 	// Hardware part 16 bytes
-	uint32	flags;						// Flags field
-	uint32	buffer_physical;			// Physical buffer pointer
-	uint32	next_physical_descriptor;	// Physical pointer next descriptor
-	uint32	last_physical_byte_address;	// Physical pointer to buffer end
+	ohci_uint32		flags;						// Flags field
+	ohci_uint32		buffer_physical;			// Physical buffer pointer
+	ohci_uint32		next_physical_descriptor;	// Physical pointer next descriptor
+	ohci_uint32		last_physical_byte_address;	// Physical pointer to buffer end
 	// Software part
 	uint32	physical_address;			// Physical address of this descriptor
 	size_t	buffer_size;				// Size of the buffer
@@ -390,11 +423,11 @@ typedef struct {
 #define OHCI_ITD_NOFFSET 8
 typedef struct {
 	// Hardware part 32 byte
-	uint32		flags;
-	uint32		buffer_page_byte_0;			// Physical page number of byte 0
-	uint32		next_physical_descriptor;	// Next isochronous transfer descriptor
-	uint32		last_byte_address;			// Physical buffer end
-	uint16		offset[OHCI_ITD_NOFFSET];	// Buffer offsets
+	ohci_uint32		flags;
+	ohci_uint32		buffer_page_byte_0;			// Physical page number of byte 0
+	ohci_uint32		next_physical_descriptor;	// Next isochronous transfer descriptor
+	ohci_uint32		last_byte_address;			// Physical buffer end
+	ohci_uint16		offset[OHCI_ITD_NOFFSET];	// Buffer offsets
 	// Software part
 	uint32		physical_address;			// Physical address of this descriptor
 	size_t		buffer_size;				// Size of the buffer
