@@ -4,6 +4,9 @@ SubDir HAIKU_TOP src add-ons kernel drivers network ether ;
 HaikuSubInclude etherpci ;
 HaikuSubInclude dwmac ;
 HaikuSubInclude genet ;
+if $(TARGET_KERNEL_ARCH) = ppc {
+	HaikuSubInclude gmac ;
+}
 HaikuSubInclude hyperv_netvsc ;
 HaikuSubInclude virtio ;
 HaikuSubInclude usb_davicom ;
