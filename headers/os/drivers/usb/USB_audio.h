@@ -128,7 +128,7 @@ typedef struct {
 	union {
 		struct {
 			uint8	num_channels;
-			uint8	channel_config;
+			uint16	channel_config;
 			uint8	channel_names;
 			uint8	terminal;
 		} _PACKED r1;

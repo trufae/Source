@@ -6,6 +6,7 @@
  */
 
 
+#include <ByteOrder.h>
 #include "AudioStreamingInterface.h"
 
 #include <usb/USB_audio.h>
@@ -65,7 +66,7 @@ ASInterfaceDescriptor::ASInterfaceDescriptor(uint16 specReleaseNumber,
 			return;
 		}
 		fDelay = Descriptor->r1.delay;
-		fFormatTag = Descriptor->r1.format_tag;
+		fFormatTag = B_LENDIAN_TO_HOST_INT16(Descriptor->r1.format_tag);
 
 		TRACE(UAC, "fTerminalLink:%d\n", fTerminalLink);
 		TRACE(UAC, "fDelay:%d\n", fDelay);
@@ -77,9 +78,9 @@ ASInterfaceDescriptor::ASInterfaceDescriptor(uint16 specReleaseNumber,
 			return;
 		}
 		fFormatType = Descriptor->r2.format_type;
-		fBmFormats = Descriptor->r2.bm_formats;
+		fBmFormats = B_LENDIAN_TO_HOST_INT32(Descriptor->r2.bm_formats);
 		fChannelsCount = Descriptor->r2.nr_channels;
-		fChannelConfig = Descriptor->r2.channel_config;
+		fChannelConfig = B_LENDIAN_TO_HOST_INT32(Descriptor->r2.channel_config);
 
 		TRACE(UAC, "fTerminalLink:%d\n", fTerminalLink);
 		TRACE(UAC, "fFormatType:%d\n", fFormatType);

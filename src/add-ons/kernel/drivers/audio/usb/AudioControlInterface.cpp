@@ -5,6 +5,7 @@
  *
  */
 
+#include <ByteOrder.h>
 #include "AudioControlInterface.h"
 
 #include <string.h>
@@ -250,7 +251,7 @@ InputTerminal::InputTerminal(AudioControlInterface*	interface,
 	usb_audio_input_terminal_descriptor* Terminal
 		= (usb_audio_input_terminal_descriptor*) Header;
 	fID					= Terminal->terminal_id;
-	fTerminalType		= Terminal->terminal_type;
+	fTerminalType		= B_LENDIAN_TO_HOST_INT16(Terminal->terminal_type);
 	fAssociatedTerminal = Terminal->assoc_terminal;
 
 	TRACE(UAC, "Input Terminal ID:%d >>>\n", fID);
@@ -260,13 +261,13 @@ InputTerminal::InputTerminal(AudioControlInterface*	interface,
 
 	if (fInterface->SpecReleaseNumber() < 0x200) {
 		fOutChannelsNumber	= Terminal->r1.num_channels;
-		fChannelsConfig		= Terminal->r1.channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT16(Terminal->r1.channel_config);
 		fChannelNames		= Terminal->r1.channel_names;
 		fStringIndex		= Terminal->r1.terminal;
 	} else {
 		fClockSourceId		= Terminal->r2.clock_source_id;
 		fOutChannelsNumber	= Terminal->r2.num_channels;
-		fChannelsConfig		= Terminal->r2.channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT32(Terminal->r2.channel_config);
 		fChannelNames		= Terminal->r2.channel_names;
 		fControlsBitmap		= Terminal->r2.bm_controls;
 		fStringIndex		= Terminal->r2.terminal;
@@ -307,7 +308,7 @@ OutputTerminal::OutputTerminal(AudioControlInterface*	interface,
 		= (usb_audio_output_terminal_descriptor*) Header;
 
 	fID					= Terminal->terminal_id;
-	fTerminalType		= Terminal->terminal_type;
+	fTerminalType		= B_LENDIAN_TO_HOST_INT16(Terminal->terminal_type);
 	fAssociatedTerminal	= Terminal->assoc_terminal;
 	fSourceID			= Terminal->source_id;
 
@@ -375,7 +376,7 @@ MixerUnit::MixerUnit(AudioControlInterface*	interface,
 			&Mixer->input_pins[Mixer->num_input_pins];
 
 		fOutChannelsNumber	= OutChannels->num_output_pins;
-		fChannelsConfig		= OutChannels->channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT16(OutChannels->channel_config);
 		fChannelNames		= OutChannels->channel_names;
 
 		mixerControlsData = (uint8*) ++OutChannels;
@@ -407,7 +408,7 @@ MixerUnit::MixerUnit(AudioControlInterface*	interface,
 			&Mixer->input_pins[Mixer->num_input_pins];
 
 		fOutChannelsNumber	= OutChannels->num_output_pins;
-		fChannelsConfig		= OutChannels->channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT32(OutChannels->channel_config);
 		fChannelNames		= OutChannels->channel_names;
 
 		mixerControlsData = (uint8*) ++OutChannels;
@@ -559,8 +560,13 @@ FeatureUnit::FeatureUnit(AudioControlInterface*	interface,
 		uint8* controlPointer = &ControlsBitmapPointer[i* controlSize];
 		switch(controlSize) {
 			case 1: fControlBitmaps.PushBack(*controlPointer); break;
-			case 2: fControlBitmaps.PushBack(*(uint16*)controlPointer); break;
-			case 4: fControlBitmaps.PushBack(*(uint32*)controlPointer); break;
+			case 2:
+				fControlBitmaps.PushBack(controlPointer[0] | (controlPointer[1] << 8));
+				break;
+			case 4:
+				fControlBitmaps.PushBack(controlPointer[0] | (controlPointer[1] << 8)
+					| (controlPointer[2] << 16) | ((uint32)controlPointer[3] << 24));
+				break;
 			default:
 				TRACE(ERR, "Feature control of unsupported size %d ignored\n",
 														controlSize);
@@ -736,7 +742,7 @@ ProcessingUnit::ProcessingUnit(AudioControlInterface*	interface,
 			&Processing->input_pins[Processing->num_input_pins];
 
 		fOutChannelsNumber	= OutChannels->num_output_pins;
-		fChannelsConfig		= OutChannels->channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT16(OutChannels->channel_config);
 		fChannelNames		= OutChannels->channel_names;
 	} else {
 		usb_audio_output_channels_descriptor* OutChannels
@@ -744,7 +750,7 @@ ProcessingUnit::ProcessingUnit(AudioControlInterface*	interface,
 			&Processing->input_pins[Processing->num_input_pins];
 
 		fOutChannelsNumber	= OutChannels->num_output_pins;
-		fChannelsConfig		= OutChannels->channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT32(OutChannels->channel_config);
 		fChannelNames		= OutChannels->channel_names;
 	}
 
@@ -803,7 +809,7 @@ ExtensionUnit::ExtensionUnit(AudioControlInterface*	interface,
 			&Extension->input_pins[Extension->num_input_pins];
 
 		fOutChannelsNumber	= OutChannels->num_output_pins;
-		fChannelsConfig		= OutChannels->channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT16(OutChannels->channel_config);
 		fChannelNames		= OutChannels->channel_names;
 	} else {
 		usb_audio_output_channels_descriptor* OutChannels
@@ -811,7 +817,7 @@ ExtensionUnit::ExtensionUnit(AudioControlInterface*	interface,
 			&Extension->input_pins[Extension->num_input_pins];
 
 		fOutChannelsNumber	= OutChannels->num_output_pins;
-		fChannelsConfig		= OutChannels->channel_config;
+		fChannelsConfig		= B_LENDIAN_TO_HOST_INT32(OutChannels->channel_config);
 		fChannelNames		= OutChannels->channel_names;
 	}
 
@@ -1140,7 +1146,7 @@ AudioControlInterface::InitACHeader(size_t interface,
 	if (Header == NULL)
 		return fStatus = B_NO_INIT;
 
-	uint16 specReleaseNumber = Header->bcd_release_no;
+	uint16 specReleaseNumber = B_LENDIAN_TO_HOST_INT16(Header->bcd_release_no);
 	TRACE(UAC, "ADCSpecification:%#06x\n", specReleaseNumber);
 
 	// A composite device may expose more than one AudioControl interface - for
@@ -2002,6 +2008,7 @@ AudioControlInterface::_InitGainLimits(multi_mix_control& Control)
 			canControl = true;
 		answered[i] = true;
 
+		gainInfos[i].data = (int16)B_LENDIAN_TO_HOST_INT16(gainInfos[i].data);
 		gainInfos[i].value = static_cast<float>(gainInfos[i].data) / 256.;
 	}
 
@@ -2735,6 +2742,7 @@ AudioControlInterface::GetMix(multi_mix_value_info* Info)
 			continue;
 		}
 
+		data = (int16)B_LENDIAN_TO_HOST_INT16(data);
 		switch (control->SubType()) {
 			case USB_AUDIO_AC_FEATURE_UNIT:
 				switch(CS_FROM_CTLID(Info->values[i].id)) {
@@ -2862,6 +2870,7 @@ AudioControlInterface::SetMix(multi_mix_value_info* Info)
 				continue;
 		}
 
+		data = (int16)B_HOST_TO_LENDIAN_INT16(data);
 		size_t actualLength = 0;
 		status_t status = gUSBModule->send_request(fDevice->USBDevice(),
 			USB_REQTYPE_INTERFACE_OUT | USB_REQTYPE_CLASS, USB_AUDIO_SET_CUR,
