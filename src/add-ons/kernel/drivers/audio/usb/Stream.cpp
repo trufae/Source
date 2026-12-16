@@ -7,10 +7,15 @@
 
 #include "Stream.h"
 
+#include <ByteOrder.h>
 #include <new>
 #include <string.h>
 
 #include <kernel.h>
+#if defined(__powerpc__)
+#include <team.h>
+#include <vm/vm.h>
+#endif
 #include <usb/USB_audio.h>
 
 #include "Device.h"
@@ -40,6 +45,10 @@ Stream::Stream(Device* device, size_t interface, usb_interface_list* List)
 	fMaxPacketSize(0),
 	fArea(-1),
 	fKernelArea(-1),
+#if defined(__powerpc__)
+	fClientArea(-1),
+	fClientTeam(-1),
+#endif
 	fAreaSize(0),
 	fRecordScratchArea(-1),
 	fRecordScratch(NULL),
@@ -122,6 +131,7 @@ Stream::Stream(Device* device, size_t interface, usb_interface_list* List)
 
 Stream::~Stream()
 {
+	ReleaseClientArea();
 	delete_area(fArea);
 	delete_area(fKernelArea);
 	delete_area(fWireArea);
@@ -668,6 +678,7 @@ Stream::_SetupBuffers()
 
 	if (fArea != -1) {
 		Stop();
+		ReleaseClientArea();
 		delete_area(fArea);
 		delete_area(fKernelArea);
 		delete_area(fWireArea);
@@ -1534,6 +1545,24 @@ Stream::RetryAfterErrorPark()
 }
 
 
+// The media kit uses host-order samples. USB Audio uses little endian
+// subslots in both directions. Never swap in the client's shared buffer.
+static void
+copy_samples(uint8* dest, const uint8* source, size_t size, size_t sampleSize)
+{
+#if B_HOST_IS_BENDIAN
+	if (sampleSize > 1) {
+		for (size_t i = 0; i + sampleSize <= size; i += sampleSize) {
+			for (size_t j = 0; j < sampleSize; j++)
+				dest[i + j] = source[i + sampleSize - 1 - j];
+		}
+		return;
+	}
+#endif
+	memcpy(dest, source, size);
+}
+
+
 // Build the wire chunk for an outgoing buffer at queue time, reading the mixer
 // area through fKernelBuffers. This runs in the USB finisher thread and, for
 // the first buffers, in the thread that starts the stream. fBuffers must not
@@ -1652,7 +1681,7 @@ Stream::_StageWireChunk(size_t mediaSlot, size_t wireSlot, bool staleSlot)
 		return;
 	}
 
-	memcpy(wireChunk, mediaChunk, wireChunkSize);
+	copy_samples(wireChunk, mediaChunk, wireChunkSize, fWireSampleSize / fStreamChannels);
 }
 
 
@@ -2411,7 +2440,7 @@ Stream::_RepackCapture(void* scratch, size_t& completed)
 				_Unpack24(slot, mediaChunk,
 					framesPerBuffer * fStreamChannels);
 			} else
-				memcpy(mediaChunk, slot, bufferSize);
+				copy_samples(mediaChunk, slot, bufferSize, fWireSampleSize / fStreamChannels);
 
 			fCaptureSlot = (fCaptureSlot + 1) % fBufferCount;
 			fCaptureFill = 0;
@@ -2818,7 +2847,7 @@ Stream::_DumpDescriptors()
 
 
 // Convert the mixer's 4-byte samples to the device's 3-byte packed 24-bit
-// (playback). The media kit produces full-range 32-bit little-endian samples
+// (playback). The media kit produces full-range 32-bit native-endian samples
 // (B_AUDIO_INT) that are left-justified: the audio occupies the most
 // significant 24 bits, so the device's 3-byte little-endian sample is the top
 // three bytes (media [1..3]; byte [0] is the low-order remainder). Verified by
@@ -2827,9 +2856,15 @@ void
 Stream::_Pack24(const uint8* media, uint8* wire, size_t subframes)
 {
 	for (size_t i = 0; i < subframes; i++) {
+#if B_HOST_IS_BENDIAN
+		wire[0] = media[2];
+		wire[1] = media[1];
+		wire[2] = media[0];
+#else
 		wire[0] = media[1];
 		wire[1] = media[2];
 		wire[2] = media[3];
+#endif
 		media += 4;
 		wire += 3;
 	}
@@ -2837,15 +2872,22 @@ Stream::_Pack24(const uint8* media, uint8* wire, size_t subframes)
 
 
 // Reverse of _Pack24 (record): place the device's 3-byte little-endian sample
-// into the high 24 bits of a 32-bit little-endian value, zero the low byte.
+// into the high 24 bits of a 32-bit native-endian value, zero the low byte.
 void
 Stream::_Unpack24(const uint8* wire, uint8* media, size_t subframes)
 {
 	for (size_t i = 0; i < subframes; i++) {
+#if B_HOST_IS_BENDIAN
+		media[0] = wire[2];
+		media[1] = wire[1];
+		media[2] = wire[0];
+		media[3] = 0;
+#else
 		media[0] = 0;
 		media[1] = wire[0];
 		media[2] = wire[1];
 		media[3] = wire[2];
+#endif
 		media += 4;
 		wire += 3;
 	}
@@ -3152,6 +3194,18 @@ Stream::_SetDeviceSamplingRate()
 }
 
 
+void
+Stream::ReleaseClientArea()
+{
+#if defined(__powerpc__)
+	if (fClientArea >= 0) {
+		vm_delete_area(fClientTeam, fClientArea, true);
+		fClientArea = -1;
+	}
+#endif
+}
+
+
 status_t
 Stream::GetBuffers(multi_buffer_list* List)
 {
@@ -3239,6 +3293,18 @@ Stream::GetBuffers(multi_buffer_list* List)
 			(size_t)(requestChannels - startChannel));
 	}
 
+	void* clientBase = fBuffers;
+#if defined(__powerpc__)
+	// Classic PowerPC keeps the upper segments supervisor-only. Hand the
+	// caller its own mapping of the shared samples, never a kernel address.
+	ReleaseClientArea();
+	fClientTeam = team_get_current_team_id();
+	fClientArea = vm_clone_area(fClientTeam, "USB audio samples", &clientBase,
+		B_ANY_ADDRESS, B_READ_AREA | B_WRITE_AREA, 0, fArea, true);
+	if (fClientArea < 0)
+		return fClientArea;
+#endif
+
 	// [buffer][channel] init buffers
 	for (uint32 buffer = 0; buffer < rowCount && copyCount > 0; buffer++) {
 		TRACE(DTA, "%s buffer #%d:\n", fIsInput ? "input" : "output", buffer + 1);
@@ -3256,7 +3322,7 @@ Stream::GetBuffers(multi_buffer_list* List)
 			descs[channel].stride = stride;
 
 			size_t bufferSize = (fSamplesCount / fBufferCount) * stride;
-			descs[channel].base = (char*)fBuffers;
+			descs[channel].base = (char*)clientBase;
 			descs[channel].base += buffer * bufferSize;
 			descs[channel].base += channel * mediaSubframe;
 

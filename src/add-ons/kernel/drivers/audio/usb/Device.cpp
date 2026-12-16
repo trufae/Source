@@ -431,6 +431,9 @@ Device::Open(uint32 flags)
 status_t
 Device::Close()
 {
+	for (int i = 0; i < fStreams.Count(); i++)
+		fStreams[i]->ReleaseClientArea();
+
 	if (fRemoved) {
 		fOpen = false;
 		return B_OK;

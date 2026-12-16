@@ -73,6 +73,7 @@ public:
 							const usb_configuration_info* config);
 
 			bool			ExchangeBuffer(multi_buffer_info* Info);
+			void			ReleaseClientArea();
 			void			SetClientBuffer(uint8* base)
 								{ fClientBuffers = base; }
 			status_t		GetEnabledChannels(uint32& offset,
@@ -186,6 +187,10 @@ protected:
 			bool			fIsRunning;
 			uint16			fMaxPacketSize;
 			area_id			fArea, fKernelArea;
+#if defined(__powerpc__)
+			area_id			fClientArea;
+			team_id			fClientTeam;
+#endif
 			size_t			fAreaSize;
 
 			// Capture reception scratch. Isochronous IN packets are received at
