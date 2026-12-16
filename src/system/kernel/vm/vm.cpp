@@ -3641,6 +3641,15 @@ vm_set_area_protection(area_id areaID, uint32 newProtection,
 			VMTranslationMap* map = area->address_space->TranslationMap();
 			map->Lock();
 
+			// A writable private mapping may still contain read-only pages
+			// from its source cache. Preserve copy-on-write when changing
+			// other flags, e.g. adding execute access to a PPC PLT.
+			if (isWritable && becomesWritable && cache->source != NULL) {
+				map->ProtectArea(area,
+					newProtection & ~(B_WRITE_AREA | B_KERNEL_WRITE_AREA));
+				changeTopCachePagesOnly = true;
+			}
+
 			if (changeTopCachePagesOnly) {
 				page_num_t firstPageOffset = area->cache_offset / B_PAGE_SIZE;
 				page_num_t lastPageOffset
@@ -3648,7 +3657,7 @@ vm_set_area_protection(area_id areaID, uint32 newProtection,
 				for (VMCachePagesTree::Iterator it = cache->pages.GetIterator();
 						vm_page* page = it.Next();) {
 					if (page->cache_offset >= firstPageOffset
-						&& page->cache_offset <= lastPageOffset) {
+						&& page->cache_offset < lastPageOffset) {
 						addr_t address = virtual_page_address(area, page);
 						map->ProtectPage(area, address, newProtection);
 					}
@@ -4515,6 +4524,14 @@ vm_soft_fault(VMAddressSpace* addressSpace, addr_t originalAddress,
 		// The top most cache has no fault handler, so let's see if the cache or
 		// its sources already have the page we're searching for (we're going
 		// from top to bottom).
+#ifdef __powerpc__
+		// Classic PowerPC has no supervisor-only read-only PTE. A kernel
+		// read of a private supervisor mapping (e.g. the runtime loader
+		// during relocation) must obtain a private copy before PP=0 makes
+		// the page writable. Otherwise the next team sees relocated data.
+		context.isWrite = isWrite || ((protection & B_USER_PROTECTION) == 0
+			&& (protection & B_KERNEL_WRITE_AREA) != 0);
+#endif
 		status = fault_get_page(context);
 		if (status != B_OK) {
 			TPF(PageFaultError(area->id, status));
