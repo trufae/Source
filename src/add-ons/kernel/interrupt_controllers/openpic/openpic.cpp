@@ -39,6 +39,9 @@
 #include <bus/PCI.h>
 #include <interrupt_controller.h>
 #include <util/kernel_cpp.h>
+#ifdef __powerpc__
+#	include <platform/openfirmware/openfirmware.h>
+#endif
 
 #include "openpic.h"
 
@@ -63,7 +66,6 @@ static openpic_supported_device sSupportedDevices[] = {
 };
 
 static device_manager_info *sDeviceManager;
-static pci_module_info *sPCIBusManager;
 
 struct openpic_info : interrupt_controller_info {
 	openpic_info()
@@ -74,14 +76,8 @@ struct openpic_info : interrupt_controller_info {
 
 	~openpic_info()
 	{
-		// unmap registers)
 		if (register_area >= 0)
 			delete_area(register_area);
-
-		// uninit parent node driver
-		if (pci)
-			//XXX do I mean it ?
-			sDeviceManager->put_node(sDeviceManager->get_parent_node(node));
 	}
 
 	openpic_supported_device	*supported_device;
@@ -116,16 +112,18 @@ openpic_check_supported_device(uint16 vendorID, uint16 deviceID)
 static uint32
 openpic_read(openpic_info *info, int reg)
 {
-	return B_SWAP_INT32(info->pci->read_io_32(info->device,
-		info->virtual_registers + reg));
+	uint32 value = *(volatile uint32*)(info->virtual_registers + reg);
+	memory_read_barrier();
+	return B_LENDIAN_TO_HOST_INT32(value);
 }
 
 
 static void
 openpic_write(openpic_info *info, int reg, uint32 val)
 {
-	info->pci->write_io_32(info->device, info->virtual_registers + reg,
-		B_SWAP_INT32(val));
+	*(volatile uint32*)(info->virtual_registers + reg)
+		= B_HOST_TO_LENDIAN_INT32(val);
+	memory_write_barrier();
 }
 
 
@@ -278,6 +276,37 @@ openpic_std_ops(int32 op, ...)
 }
 
 
+#ifdef __powerpc__
+// New World Macs expose the controller as a child of MacIO, before a PCI
+// bus manager is available. The child's reg is relative to the MacIO BAR.
+static bool
+openpic_find_mac_io(addr_t& address, uint32& size)
+{
+	intptr_t parent = of_finddevice("mac-io");
+	intptr_t node = of_finddevice("mac-io/interrupt-controller");
+	char type[16] = {};
+	uint32 bar[5];
+	uint32 reg[2];
+	if (parent == OF_FAILED || node == OF_FAILED
+		|| of_getprop(node, "device_type", type, sizeof(type) - 1) <= 0
+		|| strcmp(type, "open-pic") != 0
+		|| of_getprop(parent, "assigned-addresses", bar, sizeof(bar))
+			!= sizeof(bar)
+		|| of_getprop(node, "reg", reg, sizeof(reg)) != sizeof(reg)
+		|| bar[1] != 0 || bar[3] != 0 || bar[2] + bar[4] < bar[2]
+		|| (reg[0] | bar[2]) % B_PAGE_SIZE != 0
+		|| reg[0] > bar[4] || reg[1] > bar[4] - reg[0]
+		|| reg[1] < OPENPIC_MIN_REGISTER_SPACE_SIZE) {
+		return false;
+	}
+
+	address = bar[2] + reg[0];
+	size = reg[1];
+	return true;
+}
+#endif
+
+
 static float
 openpic_supports_device(device_node *parent)
 {
@@ -285,11 +314,18 @@ openpic_supports_device(device_node *parent)
 	uint16 vendorID;
 	uint16 deviceID;
 
-	// get the bus (should be PCI)
 	if (sDeviceManager->get_attr_string(parent, B_DEVICE_BUS, &bus, false)
 			!= B_OK) {
 		return B_ERROR;
 	}
+
+#ifdef __powerpc__
+	if (strcmp(bus, "root") == 0) {
+		addr_t address;
+		uint32 size;
+		return openpic_find_mac_io(address, size) ? 0.6f : 0.0f;
+	}
+#endif
 
 	// get vendor and device ID
 	if (sDeviceManager->get_attr_uint16(parent, B_DEVICE_VENDOR_ID,
@@ -314,6 +350,7 @@ openpic_register_device(device_node *parent)
 {
 	device_node *newNode;
 	device_attr attrs[] = {
+		{ B_DEVICE_FLAGS, B_UINT32_TYPE, { .ui32 = B_KEEP_DRIVER_LOADED }},
 		// info about ourself
 		{ B_DEVICE_TYPE, B_UINT16_TYPE, { .ui16 = PCI_base_peripheral }},
 		{ B_DEVICE_SUB_TYPE, B_UINT16_TYPE, { .ui16 = PCI_pic }},
@@ -341,40 +378,48 @@ openpic_init_driver(device_node *node, void **cookie)
 
 	info->node = node;
 
-	// get interface to PCI device
-	void *aCookie;
-	status_t status = sDeviceManager->get_driver(sDeviceManager->get_parent_node(node),
-												 (driver_module_info**)&info->pci, &aCookie);
-	if (status != B_OK)
+	addr_t physicalRegisterBase;
+	uint32 registerSpaceSize;
+	device_node* parent = sDeviceManager->get_parent_node(node);
+	const char* bus;
+	status_t status = sDeviceManager->get_attr_string(parent, B_DEVICE_BUS,
+		&bus, false);
+	if (status != B_OK) {
+		sDeviceManager->put_node(parent);
 		return status;
-
-	info->pci->info.init_driver(node, (void**)&info->device);
-
-	// get the pci info for the device
-	pci_info pciInfo;
-	info->pci->get_pci_info(info->device, &pciInfo);
-
-	// find supported device info
-	info->supported_device = openpic_check_supported_device(pciInfo.vendor_id,
-		pciInfo.device_id);
-	if (!info->supported_device) {
-		dprintf("openpic: device (0x%04hx:0x%04hx) not supported\n",
-			pciInfo.vendor_id, pciInfo.device_id);
-		return B_ERROR;
 	}
-	dprintf("openpic: found supported device: %s (0x%04hx:0x%04hx)\n",
-		info->supported_device->name, pciInfo.vendor_id, pciInfo.device_id);
 
-	// get register space
-	addr_t physicalRegisterBase = pciInfo.u.h0.base_registers[0];
-	uint32 registerSpaceSize = pciInfo.u.h0.base_register_sizes[0];
-	if (registerSpaceSize < info->supported_device->register_offset
-		|| registerSpaceSize - info->supported_device->register_offset
-			< OPENPIC_MIN_REGISTER_SPACE_SIZE) {
-		dprintf("openpic: register space too small\n");
+#ifdef __powerpc__
+	if (strcmp(bus, "root") == 0) {
+		sDeviceManager->put_node(parent);
+		if (!openpic_find_mac_io(physicalRegisterBase, registerSpaceSize))
+			return B_DEVICE_NOT_FOUND;
+	} else
+#endif
+	{
+		status = sDeviceManager->get_driver(parent,
+			(driver_module_info**)&info->pci, (void**)&info->device);
+		sDeviceManager->put_node(parent);
+		if (status != B_OK)
+			return status;
+
+		pci_info pciInfo;
+		info->pci->get_pci_info(info->device, &pciInfo);
+		info->supported_device = openpic_check_supported_device(pciInfo.vendor_id,
+			pciInfo.device_id);
+		if (!info->supported_device)
+			return B_DEVICE_NOT_FOUND;
+
+		uint32 offset = info->supported_device->register_offset;
+		registerSpaceSize = pciInfo.u.h0.base_register_sizes[0];
+		if (registerSpaceSize < offset
+			|| registerSpaceSize - offset < OPENPIC_MIN_REGISTER_SPACE_SIZE) {
+			return B_BAD_VALUE;
+		}
+		physicalRegisterBase = pciInfo.u.h0.base_registers[0] + offset;
+		registerSpaceSize -= offset;
 	}
-	physicalRegisterBase += info->supported_device->register_offset;
-	registerSpaceSize -= info->supported_device->register_offset;
+
 	if (registerSpaceSize > OPENPIC_MAX_REGISTER_SPACE_SIZE)
 		registerSpaceSize = OPENPIC_MAX_REGISTER_SPACE_SIZE;
 
@@ -382,9 +427,10 @@ openpic_init_driver(device_node *node, void **cookie)
 	void *virtualRegisterBase = NULL;
 	area_id registerArea = map_physical_memory("openpic registers",
 		physicalRegisterBase, registerSpaceSize, B_ANY_KERNEL_ADDRESS,
-		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA, &virtualRegisterBase);
+		B_KERNEL_READ_AREA | B_KERNEL_WRITE_AREA | B_UNCACHED_MEMORY,
+		&virtualRegisterBase);
 	if (registerArea < 0)
-		return info->register_area;
+		return registerArea;
 
 	info->physical_registers = physicalRegisterBase;
 	info->register_space_size = registerSpaceSize;
@@ -458,6 +504,8 @@ openpic_enable_io_interrupt(void *cookie, int irq, int type)
 {
 	openpic_info *info = (openpic_info*)cookie;
 
+	if (irq < 0 || irq >= info->irq_count)
+		return B_BAD_VALUE;
 	openpic_enable_irq(info, irq, type);
 
 	return B_OK;
@@ -469,6 +517,8 @@ openpic_disable_io_interrupt(void *cookie, int irq)
 {
 	openpic_info *info = (openpic_info*)cookie;
 
+	if (irq < 0 || irq >= info->irq_count)
+		return B_BAD_VALUE;
 	openpic_disable_irq(info, irq);
 
 	return B_OK;
@@ -522,7 +572,6 @@ static interrupt_controller_module_info sControllerModuleInfo = {
 
 module_dependency module_dependencies[] = {
 	{ B_DEVICE_MANAGER_MODULE_NAME, (module_info **)&sDeviceManager },
-	{ B_PCI_MODULE_NAME, (module_info**)&sPCIBusManager},
 	{}
 };
 
