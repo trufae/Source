@@ -53,9 +53,11 @@ void
 BDateTimeFormat::SetDateTimeFormat(BDateFormatStyle dateStyle,
 	BTimeFormatStyle timeStyle, int32 elements) {
 	UErrorCode error = U_ZERO_ERROR;
-	DateTimePatternGenerator* generator
-		= DateTimePatternGenerator::createInstance(
-			*BLanguage::Private(&fLanguage).ICULocale(), error);
+	ObjectDeleter<DateTimePatternGenerator> generator(
+		DateTimePatternGenerator::createInstance(
+			*BLanguage::Private(&fLanguage).ICULocale(), error));
+	if (!generator.IsSet() || U_FAILURE(error))
+		return;
 
 	BString skeleton;
 	if (elements & B_DATE_ELEMENT_YEAR)
@@ -83,14 +85,14 @@ BDateTimeFormat::SetDateTimeFormat(BDateFormatStyle dateStyle,
 
 	UnicodeString pattern = generator->getBestPattern(
 		UnicodeString::fromUTF8(skeleton.String()), error);
+	if (U_FAILURE(error))
+		return;
 
 	BString buffer;
 	BStringByteSink stringConverter(&buffer);
 	pattern.toUTF8(stringConverter);
 
 	fConventions.SetExplicitDateTimeFormat(dateStyle, timeStyle, buffer);
-
-	delete generator;
 }
 
 
