@@ -41,8 +41,12 @@ status_t
 GenericVMPhysicalPageMapper::GetPageCurrentCPU(phys_addr_t physicalAddress,
 	addr_t* _virtualAddress, void** _handle)
 {
-	// TODO:...
-	return B_UNSUPPORTED;
+	// A globally visible mapping is also usable by a pinned thread.
+	// Page copies must be able to acquire a second mapping without waiting
+	// for a free slot while holding the first.
+	*_handle = NULL;
+	return generic_get_physical_page(physicalAddress, _virtualAddress,
+		PHYSICAL_PAGE_DONT_WAIT);
 }
 
 
@@ -50,8 +54,7 @@ status_t
 GenericVMPhysicalPageMapper::PutPageCurrentCPU(addr_t virtualAddress,
 	void* _handle)
 {
-	// TODO:...
-	return B_UNSUPPORTED;
+	return generic_put_physical_page(virtualAddress);
 }
 
 
