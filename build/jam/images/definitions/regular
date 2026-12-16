@@ -360,6 +360,10 @@ SYSTEM_ADD_ONS_FILE_SYSTEMS +=
 	ufs2
 ;
 
+if $(TARGET_ARCH) = ppc {
+	include [ FDirName $(HAIKU_BUILD_RULES_DIR) images Mac99 ] ;
+}
+
 # Mailbox folders and symlink
 AddDirectoryToHaikuImage home mail : home-mail.rdef ;
 AddDirectoryToHaikuImage home mail draft : home-mail-draft.rdef ;

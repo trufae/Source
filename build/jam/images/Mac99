@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT
+
+# Expose the regular image's feature-filtered targets to the Open Firmware
+# CD builder. Use Jam's resolved paths, including gristed targets with the
+# same filename (for example Deskbar and the Deskbar preferences).
+NotFile ppc-mac99 ;
+Depends ppc-mac99 : boot_loader_openfirmware kernel_ppc openpic
+	iso9660 write_overlay attribute_overlay openfirmware_cd runtime_loader
+	Deskbar Tracker dprintf null framebuffer framebuffer.accelerant ramfs
+	<input>mouse mac99_mouse libroot-addon-icu.so <driver>pty <module>tty
+	<input>virtio mac99_keyboard ;
+
+rule Mac99Files group : files
+{
+	local manifest = mac99-$(group).list ;
+	Depends ppc-mac99 : $(manifest) ;
+	Always $(manifest) ;
+	Depends $(manifest) : $(files) ;
+	WriteMac99List $(manifest) : $(files) ;
+}
+
+actions WriteMac99List
+{
+	printf '%s\n' "$(>)" > "$(<)"
+}
+
+# The live CD has no user guide or quick tour packages.
+local commands ;
+local command ;
+for command in $(SYSTEM_BIN) {
+	if ! $(command) in userguide quicktour welcome {
+		commands += $(command) ;
+	}
+}
+Mac99Files bin : $(commands) consoled ;
+Mac99Files apps : $(SYSTEM_APPS) $(SYSTEM_DEMOS) ;
+Mac99Files preferences : $(SYSTEM_PREFERENCES) ;
+Mac99Files servers : $(SYSTEM_SERVERS) index_server ;
+Mac99Files media : $(SYSTEM_ADD_ONS_MEDIA) ;
+Mac99Files plugins : $(SYSTEM_ADD_ONS_MEDIA_PLUGINS) ;
+Mac99Files translators : $(SYSTEM_ADD_ONS_TRANSLATORS) ;
+Mac99Files print : $(SYSTEM_ADD_ONS_PRINT) ;
+Mac99Files transport : $(SYSTEM_ADD_ONS_PRINT_TRANSPORT) ;
+Mac99Files savers : $(SYSTEM_ADD_ONS_SCREENSAVERS) ;
+Mac99Files catalogs : $(SYSTEM_ADD_ONS_LOCALE_CATALOGS) ;
+Mac99Files tracker : FileType Label\ as… Mark\ as… Mark\ as\ Read
+	Open\ Target\ Folder Open\ Terminal ZipOMatic ;
+Mac99Files incoming : POP3 IMAP ;
+Mac99Files outgoing : SMTP ;
+Mac99Files inbound : MatchHeader SpamFilter NewMailNotification ;
+Mac99Files outbound : Fortune ;
+Mac99Files settings : IPv4Interface IPv6Interface DNSClientService Hostname
+	FTPService SSHService TelnetService ;
+Mac99Files disksystems : <disk_system>fat <disk_system>intel <disk_system>gpt
+	<disk_system>bfs <disk_system>ntfs ;
+Mac99Files filesystems : $(SYSTEM_ADD_ONS_FILE_SYSTEMS) ;
+Mac99Files partitions : apple efi_gpt intel session ;
+Mac99Files network : <net>notifications <net>policy stack dns_resolver ;
+Mac99Files devices : $(SYSTEM_NETWORK_DEVICES) ;
+Mac99Files datalink : $(SYSTEM_NETWORK_DATALINK_PROTOCOLS) ;
+Mac99Files protocols : $(SYSTEM_NETWORK_PROTOCOLS) ;
+Mac99Files buses : pci usb ;
+Mac99Files usb : <usb>ohci <usb>ehci ;
+Mac99Files audio : usb_audio ;
+Mac99Files midi : usb_midi ;
+Mac99Files ports : usb_serial ;
+Mac99Files input : usb_hid ;
+Mac99Files raw : usb_raw ;
+Mac99Files disk : usb_disk ;
+Mac99Files ethernet : usb_ecm ;
+Mac99Files keyboard : <input>keyboard ;
+Mac99Files libs : [ HaikuImageGetSystemLibs ] [ HaikuImageGetPrivateSystemLibs ] ;
+Mac99Files bluetooth : $(SYSTEM_BT_STACK) ;
+Mac99Files net : gmac ;
+Mac99Files pci : <pci>uninorth ;
+Mac99Files tests : <test>SimplePlayerTest multi_audio_test ;
