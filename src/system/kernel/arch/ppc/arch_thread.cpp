@@ -13,6 +13,9 @@
 
 #include <arch/cpu.h>
 #include <arch/thread.h>
+#include <arch_int.h>
+#include <commpage.h>
+#include <smp.h>
 #include <boot/stage2.h>
 #include <kernel.h>
 #include <thread.h>
@@ -28,6 +31,7 @@ static struct arch_thread sInitialState;
 
 // Helper function for thread creation, defined in arch_asm.S.
 extern "C" void ppc_kernel_thread_root();
+extern "C" void ppc_enter_userspace(iframe* frame) __attribute__((noreturn));
 
 
 void
@@ -118,53 +122,24 @@ void
 arch_thread_init_kthread_stack(Thread* thread, void* _stack, void* _stackTop,
 	void (*function)(void*), const void* data)
 {
-#if 0
-	addr_t *kstack = (addr_t *)t->kernel_stack_base;
-	addr_t *kstackTop = (addr_t *)t->kernel_stack_top;
+	// Leave an aligned, terminating linkage frame below the cloned data.
+	addr_t* stack = (addr_t*)ROUNDDOWN((addr_t)_stackTop, 16) - 4;
 
-	// clear the kernel stack
-#ifdef DEBUG_KERNEL_STACKS
-#	ifdef STACK_GROWS_DOWNWARDS
-	memset((void *)((addr_t)kstack + KERNEL_STACK_GUARD_PAGES * B_PAGE_SIZE), 0,
-		KERNEL_STACK_SIZE);
-#	else
-	memset(kstack, 0, KERNEL_STACK_SIZE);
-#	endif
-#else
-	memset(kstack, 0, KERNEL_STACK_SIZE);
-#endif
-
-	// space for frame pointer and return address, and stack frames must be
-	// 16 byte aligned
-	kstackTop -= 2;
-	kstackTop = (addr_t*)((addr_t)kstackTop & ~0xf);
-
-	// LR, CR, r2, r13-r31, f13-f31, as pushed by ppc_context_switch()
-	kstackTop -= 22 + 2 * 19;
-
-	// let LR point to ppc_kernel_thread_root()
-	kstackTop[0] = (addr_t)&ppc_kernel_thread_root;
-
-	// the arguments of ppc_kernel_thread_root() are the functions to call,
-	// provided in registers r13-r15
-	kstackTop[3] = (addr_t)entry_func;
-	kstackTop[4] = (addr_t)start_func;
-	kstackTop[5] = (addr_t)exit_func;
-
-	// save this stack position
-	t->arch_info.sp = (void *)kstackTop;
-
-	return B_OK;
-#else
-	panic("arch_thread_init_kthread_stack(): Implement me!");
-#endif
+	// Match ppc_context_switch(): LR, CR, r2, r13-r31, f13-f31.
+	const size_t registerCount = 22 + 2 * 19;
+	stack -= registerCount;
+	memset(stack, 0, (registerCount + 4) * sizeof(addr_t));
+	stack[0] = (addr_t)&ppc_kernel_thread_root;
+	stack[3] = (addr_t)function;
+	stack[4] = (addr_t)data;
+	thread->arch_info.sp = stack;
 }
 
 
 status_t
 arch_thread_init_tls(Thread *thread)
 {
-	// TODO: Implement!
+	thread->user_local_storage = thread->user_stack_base + thread->user_stack_size;
 	return B_OK;
 }
 
@@ -172,12 +147,9 @@ arch_thread_init_tls(Thread *thread)
 void
 arch_thread_context_switch(Thread *t_from, Thread *t_to)
 {
-    // set the new kernel stack in the EAR register.
-	// this is used in the exception handler code to decide what kernel stack to
-	// switch to if the exception had happened when the processor was in user mode
-	asm("mtear  %0" :: "g"(t_to->kernel_stack_top - 8));
+	ppc_get_cpu_exception_context(smp_get_current_cpu())->kernel_stack
+		= (void*)t_to->kernel_stack_top;
 
-    // switch the asids if we need to
 	if (t_to->team->address_space != NULL) {
 		// the target thread has is user space
 		if (t_from->team != t_to->team) {
@@ -203,55 +175,172 @@ arch_thread_dump_info(void *info)
 status_t
 arch_thread_enter_userspace(Thread *thread, addr_t entry, void *arg1, void *arg2)
 {
-	panic("arch_thread_enter_uspace(): not yet implemented\n");
-	return B_ERROR;
+	if (!IS_USER_ADDRESS(entry) || (entry & 3) != 0)
+		return B_BAD_ADDRESS;
+
+	addr_t commpage = (addr_t)thread->team->commpage_address;
+	iframe frame = {};
+	frame.srr0 = entry;
+	frame.srr1 = MSR_PRIVILEGE_LEVEL | MSR_EXCEPTIONS_ENABLED | MSR_FP_AVAILABLE
+		| MSR_MACHINE_CHECK_ENABLED | MSR_INST_ADDRESS_TRANSLATION
+		| MSR_DATA_ADDRESS_TRANSLATION;
+	frame.r1 = ROUNDDOWN(thread->user_local_storage, 16) - 16;
+	frame.r2 = thread->user_local_storage;
+	frame.r3 = (addr_t)arg1;
+	frame.r4 = (addr_t)arg2;
+	frame.lr = commpage + ((addr_t*)commpage)[COMMPAGE_ENTRY_PPC_THREAD_EXIT];
+
+	disable_interrupts();
+	thread_at_kernel_exit_no_signals();
+	ppc_enter_userspace(&frame);
 }
 
 
 bool
-arch_on_signal_stack(Thread *thread)
+arch_on_signal_stack(Thread* thread)
 {
-	return false;
+	iframe* frame = ppc_get_user_iframe();
+	return frame != NULL && frame->r1 >= thread->signal_stack_base
+		&& frame->r1 - thread->signal_stack_base < thread->signal_stack_size;
 }
 
 
 status_t
-arch_setup_signal_frame(Thread *thread, struct sigaction *sa,
-	struct signal_frame_data *signalFrameData)
+arch_setup_signal_frame(Thread* thread, struct sigaction* action,
+	signal_frame_data* data)
 {
-	return B_ERROR;
+	iframe* frame = ppc_get_user_iframe();
+	if (frame == NULL)
+		return B_BAD_VALUE;
+
+	// Nonvolatile registers are preserved by the handler's PPC ABI.
+	// The interrupt frame stores register groups in descending order.
+	vregs& regs = data->context.uc_mcontext;
+	regs = {};
+	regs.pc = frame->srr0;
+	regs.lr = frame->lr;
+	regs.cr = frame->cr;
+	regs.xer = frame->xer;
+	regs.ctr = frame->ctr;
+	regs.msr = frame->srr1;
+	regs.fpscr = frame->fpscr;
+	regs.r0 = frame->r0;
+	regs.r1 = frame->r1;
+	regs.r2 = frame->r2;
+	regs.r3 = frame->r3;
+	regs.r4 = frame->r4;
+	regs.r5 = frame->r5;
+	regs.r6 = frame->r6;
+	regs.r7 = frame->r7;
+	regs.r8 = frame->r8;
+	regs.r9 = frame->r9;
+	regs.r10 = frame->r10;
+	regs.r11 = frame->r11;
+	regs.r12 = frame->r12;
+	regs.f0 = frame->f0;
+	regs.f1 = frame->f1;
+	regs.f2 = frame->f2;
+	regs.f3 = frame->f3;
+	regs.f4 = frame->f4;
+	regs.f5 = frame->f5;
+	regs.f6 = frame->f6;
+	regs.f7 = frame->f7;
+	regs.f8 = frame->f8;
+	regs.f9 = frame->f9;
+	regs.f10 = frame->f10;
+	regs.f11 = frame->f11;
+	regs.f12 = frame->f12;
+	regs.f13 = frame->f13;
+	signal_get_user_stack(frame->r1, &data->context.uc_stack);
+	data->syscall_restart_return_value = thread->arch_info.syscallArgs;
+
+	addr_t top = frame->r1;
+	if (thread->signal_stack_enabled && (action->sa_flags & SA_ONSTACK) != 0
+		&& !arch_on_signal_stack(thread)) {
+		top = thread->signal_stack_base + thread->signal_stack_size;
+	}
+	addr_t stack = ROUNDDOWN(top - sizeof(*data), 16) - 16;
+	if (!is_user_address_range((void*)stack, sizeof(*data) + 16))
+		return B_BAD_ADDRESS;
+	signal_frame_data* userData = (signal_frame_data*)(stack + 16);
+	if (user_memcpy(userData, data, sizeof(*data)) != B_OK
+		|| user_memcpy((void*)stack, &frame->r1, sizeof(frame->r1)) != B_OK) {
+		return B_BAD_ADDRESS;
+	}
+
+	addr_t commpage = (addr_t)thread->team->commpage_address;
+	frame->lr = commpage + ((addr_t*)commpage)[COMMPAGE_ENTRY_PPC_SIGNAL_RETURN];
+	frame->srr0 = (addr_t)data->handler;
+	frame->r1 = stack;
+	frame->r3 = data->info.si_signo;
+	if (data->siginfo_handler) {
+		frame->r4 = (addr_t)&userData->info;
+		frame->r5 = (addr_t)&userData->context;
+		frame->r6 = (addr_t)data->user_data;
+	} else {
+		frame->r4 = (addr_t)data->user_data;
+		frame->r5 = (addr_t)&userData->context.uc_mcontext;
+	}
+	return B_OK;
 }
 
 
 int64
-arch_restore_signal_frame(struct signal_frame_data* signalFrameData)
+arch_restore_signal_frame(signal_frame_data* data)
 {
-	return 0;
+	iframe* frame = ppc_get_user_iframe();
+	const vregs& regs = data->context.uc_mcontext;
+	thread_get_current_thread()->arch_info.syscallArgs
+		= data->syscall_restart_return_value;
+	// Keep the kernel-supplied user MSR in the syscall frame.
+	frame->srr0 = regs.pc;
+	frame->lr = regs.lr;
+	frame->cr = regs.cr;
+	frame->xer = regs.xer;
+	frame->ctr = regs.ctr;
+	frame->fpscr = regs.fpscr;
+	frame->r0 = regs.r0;
+	frame->r1 = regs.r1;
+	frame->r2 = regs.r2;
+	frame->r5 = regs.r5;
+	frame->r6 = regs.r6;
+	frame->r7 = regs.r7;
+	frame->r8 = regs.r8;
+	frame->r9 = regs.r9;
+	frame->r10 = regs.r10;
+	frame->r11 = regs.r11;
+	frame->r12 = regs.r12;
+	frame->f0 = regs.f0;
+	frame->f1 = regs.f1;
+	frame->f2 = regs.f2;
+	frame->f3 = regs.f3;
+	frame->f4 = regs.f4;
+	frame->f5 = regs.f5;
+	frame->f6 = regs.f6;
+	frame->f7 = regs.f7;
+	frame->f8 = regs.f8;
+	frame->f9 = regs.f9;
+	frame->f10 = regs.f10;
+	frame->f11 = regs.f11;
+	frame->f12 = regs.f12;
+	frame->f13 = regs.f13;
+	// The dispatcher writes the 64-bit return value to r3:r4.
+	return ((uint64)regs.r3 << 32) | regs.r4;
 }
 
-
-
-/**	Saves everything needed to restore the frame in the child fork in the
- *	arch_fork_arg structure to be passed to arch_restore_fork_frame().
- *	Also makes sure to return the right value.
- */
 
 void
-arch_store_fork_frame(struct arch_fork_arg *arg)
+arch_store_fork_frame(arch_fork_arg* arg)
 {
+	arg->frame = *ppc_get_user_iframe();
+	arg->frame.r3 = 0;
 }
 
-
-/** Restores the frame from a forked team as specified by the provided
- *	arch_fork_arg structure.
- *	Needs to be called from within the child team, ie. instead of
- *	arch_thread_enter_uspace() as thread "starter".
- *	This function does not return to the caller, but will enter userland
- *	in the child team at the same position where the parent team left of.
- */
 
 void
-arch_restore_fork_frame(struct arch_fork_arg *arg)
+arch_restore_fork_frame(arch_fork_arg* arg)
 {
+	disable_interrupts();
+	thread_at_kernel_exit_no_signals();
+	ppc_enter_userspace(&arg->frame);
 }
-

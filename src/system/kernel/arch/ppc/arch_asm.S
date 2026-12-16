@@ -9,10 +9,28 @@
 
 #include "asm_defs.h"
 #include "asm_offsets.h"
+#include "syscall_numbers.h"
 
 #define MSR_EXCEPTIONS_ENABLED 15
 
 .text
+
+/* Copied into the commpage. r3 holds the thread's return value. */
+FUNCTION(ppc_user_thread_exit):
+	li		%r0, SYSCALL_EXIT_THREAD
+	sc
+FUNCTION_END(ppc_user_thread_exit)
+.global ppc_user_thread_exit_end
+ppc_user_thread_exit_end:
+
+/* The signal data follows the caller's 16-byte linkage area. */
+FUNCTION(ppc_signal_return):
+	addi	%r3, %r1, 16
+	li		%r0, SYSCALL_RESTORE_SIGNAL_FRAME
+	sc
+FUNCTION_END(ppc_signal_return)
+.global ppc_signal_return_end
+ppc_signal_return_end:
 
 // TODO: FIXME
 FUNCTION(reboot):
@@ -339,17 +357,11 @@ FUNCTION(ppc_context_switch):
 FUNCTION_END(ppc_context_switch)
 
 
-// ppc_kernel_thread_root(): parameters in r13-r15, the functions to call
-// (in that order). The function is used when spawing threads. It usually calls
-// an initialization function, the actual thread function, and a function that
-// destroys the thread.
+// Start the common thread entry point in r13 with its argument in r14.
 FUNCTION(ppc_kernel_thread_root):
-	mtlr		%r13
-	blrl
-	mtlr		%r14
-	blrl
-	mtlr		%r15
-	blrl
+	mr			%r3, %r14
+	mtctr		%r13
+	bctrl
 
 	// We should never get here. If we do, it's time to enter the kernel
 	// debugger (without a message at the moment).

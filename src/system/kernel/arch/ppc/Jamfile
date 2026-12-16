@@ -1,6 +1,8 @@
 SubDir HAIKU_TOP src system kernel arch ppc ;
 
 SubDirHdrs $(SUBDIR) $(DOTDOT) generic ;
+SubDirHdrs [ FDirName $(TARGET_COMMON_DEBUG_OBJECT_DIR_$(TARGET_PACKAGING_ARCH))
+	system kernel ] ;
 UsePrivateKernelHeaders ;
 SubDirSysHdrs $(HAIKU_TOP) src add-ons kernel bus_managers fdt ;
 
@@ -80,3 +82,6 @@ KernelMergeObject kernel_arch_ppc.o :
 
 DEFINES on [ FGristFiles asm_offsets.h ] += $(TARGET_KERNEL_DEFINES) ;
 CreateAsmStructOffsetsHeader asm_offsets.h : asm_offsets.cpp : $(TARGET_KERNEL_ARCH) ;
+
+Includes [ FGristFiles arch_asm.S ]
+	: <syscalls!$(TARGET_PACKAGING_ARCH)>syscall_numbers.h ;

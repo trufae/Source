@@ -338,6 +338,13 @@ __save_regs:
 	blr
 
 
+/* Return through the same register restore path on first entry. */
+FUNCTION(ppc_enter_userspace):
+	mr		%r1, %r3
+	b		__restore_regs_and_rfi
+FUNCTION_END(ppc_enter_userspace)
+
+
 /* called at the tail end of each of the exceptions
  * r1: iframe pointer
  */

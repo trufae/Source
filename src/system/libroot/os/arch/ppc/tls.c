@@ -3,16 +3,21 @@
 ** Distributed under the terms of the MIT License.
 */
 
-// ToDo: this is a dummy implementation - I've not yet gained enough knowledge
-//	to decide how this should be done, so it's just broken now (okay for single
-//	threaded apps, though).
-
 #include "support/TLS.h"
 #include "tls.h"
 
 
 static int32 gNextSlot = TLS_FIRST_FREE_SLOT;
-static void *gSlots[TLS_MAX_KEYS];
+
+
+// PowerPC SysV reserves r2 for the thread pointer.
+static inline void**
+tls_base(void)
+{
+	void** base;
+	asm volatile("mr %0, 2" : "=r"(base));
+	return base;
+}
 
 
 int32
@@ -29,20 +34,20 @@ tls_allocate(void)
 void *
 tls_get(int32 index)
 {
-	return gSlots[index];
+	return tls_base()[index];
 }
 
 
 void **
 tls_address(int32 index)
 {
-	return &gSlots[index];
+	return &tls_base()[index];
 }
 
 
 void
 tls_set(int32 index, void *value)
 {
-	gSlots[index] = value;
+	tls_base()[index] = value;
 }
 
