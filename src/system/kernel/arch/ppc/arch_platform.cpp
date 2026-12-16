@@ -10,9 +10,11 @@
 #include <KernelExport.h>
 
 #include <arch/generic/debug_uart.h>
+#include <arch_cpu.h>
 #include <boot/kernel_args.h>
 #include <platform/openfirmware/openfirmware.h>
 #include <real_time_clock.h>
+#include <util/AutoLock.h>
 #include <util/kernel_cpp.h>
 
 
@@ -108,11 +110,41 @@ PPCOpenFirmware::~PPCOpenFirmware()
 }
 
 
+static intptr_t (*sFirmwareEntry)(void*);
+static uint32 sFirmwareSegments[8];
+
+
+static intptr_t
+call_open_firmware(void* args)
+{
+	// Firmware uses low addresses for its client state. Switch back to the
+	// loader's segments for the call, even when running in a user team.
+	InterruptsLocker locker;
+	uint32 saved[8];
+	for (uint32 i = 0; i < 8; i++) {
+		void* address = (void*)(i << 28);
+		saved[i] = get_sr(address);
+		if (saved[i] != sFirmwareSegments[i])
+			set_sr(address, sFirmwareSegments[i]);
+	}
+
+	intptr_t result = sFirmwareEntry(args);
+	for (uint32 i = 0; i < 8; i++) {
+		if (saved[i] != sFirmwareSegments[i])
+			set_sr((void*)(i << 28), saved[i]);
+	}
+	return result;
+}
+
+
 status_t
 PPCOpenFirmware::Init(struct kernel_args *kernelArgs)
 {
-	return of_init(
-		(intptr_t(*)(void*))kernelArgs->platform_args.openfirmware_entry);
+	sFirmwareEntry = (intptr_t (*)(void*))kernelArgs->platform_args.openfirmware_entry;
+	for (uint32 i = 0; i < 8; i++)
+		sFirmwareSegments[i] = get_sr((void*)(i << 28));
+
+	return of_init(call_open_firmware);
 }
 
 
@@ -121,7 +153,10 @@ PPCOpenFirmware::InitSerialDebug(struct kernel_args *kernelArgs)
 {
 	if (of_getprop(gChosen, "stdin", &fInput, sizeof(int)) == OF_FAILED)
 		return B_ERROR;
-	if (!kernelArgs->frame_buffer.enabled) {
+	if (kernelArgs->frame_buffer.enabled) {
+		// Leave the display to the boot splash and framebuffer console.
+		fOutput = of_open("scca");
+	} else {
 		if (of_getprop(gChosen, "stdout", &fOutput, sizeof(int)) == OF_FAILED)
 			return B_ERROR;
 	}
