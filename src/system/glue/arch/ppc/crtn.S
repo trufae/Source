@@ -9,9 +9,13 @@
  */
 
 .section .init
-	// the image ID and program args are still on the stack
+	lwz		%r0, 20(%r1)
+	addi	%r1, %r1, 16
+	mtlr	%r0
 	blr
 
 .section .fini
-	// the image ID and program args are still on the stack
+	lwz		%r0, 20(%r1)
+	addi	%r1, %r1, 16
+	mtlr	%r0
 	blr

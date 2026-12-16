@@ -321,6 +321,34 @@ relocate_dependencies(image_t *image)
 
 
 static void
+call_init_term(image_t* image, addr_t address)
+{
+	if (address == 0)
+		return;
+
+#ifdef __powerpc__
+	// The prebuilt PPC system libraries have no LR save/restore in their
+	// .init and .fini sections. Their final blr would return to itself.
+	// Call the one or two relative branch targets from our own frame.
+	const uint32* code = (const uint32*)address;
+	if ((code[0] & 0xfc000003) == 0x48000001) {
+		size_t count = (code[1] & 0xfc000003) == 0x48000001 ? 2 : 1;
+		if (code[count] == 0x4e800020) {
+			for (size_t i = 0; i < count; i++) {
+				int32 offset = (int32)(code[i] << 6) >> 6;
+				addr_t target = (addr_t)&code[i] + (offset & ~3);
+				((init_term_function)target)(image->id);
+			}
+			return;
+		}
+	}
+#endif
+
+	((init_term_function)address)(image->id);
+}
+
+
+static void
 init_dependencies(image_t *image, bool initHead)
 {
 	image_t **initList = NULL;
@@ -357,8 +385,7 @@ init_dependencies(image_t *image, bool initHead)
 			before(image->id);
 		}
 
-		if (image->init_routine != 0)
-			((init_term_function)image->init_routine)(image->id);
+		call_init_term(image, image->init_routine);
 
 		if (image->init_array) {
 			uint count_init = image->init_array_len / sizeof(addr_t);
@@ -397,8 +424,7 @@ call_term_functions(image_t* image)
 			((initfini_array_function)image->term_array[i])();
 	}
 
-	if (image->term_routine)
-		((init_term_function)image->term_routine)(image->id);
+	call_init_term(image, image->term_routine);
 
 	init_term_function after;
 	if (find_symbol(image,

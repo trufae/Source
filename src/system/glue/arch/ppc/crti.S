@@ -21,8 +21,12 @@
 
 .section .init
 FUNCTION(_init):
-	// crtbegin.o stuff comes here
+	mflr	%r0
+	stw		%r0, 4(%r1)
+	stwu	%r1, -16(%r1)
 
 .section .fini
 FUNCTION(_fini):
-	// crtbegin.o stuff comes here
+	mflr	%r0
+	stw		%r0, 4(%r1)
+	stwu	%r1, -16(%r1)
