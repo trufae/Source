@@ -4,6 +4,7 @@
  */
 
 #ifndef USERLAND_HID
+#include <ByteOrder.h>
 #include "Driver.h"
 #else
 #include "UserlandHID.h"
@@ -71,6 +72,7 @@ HIDReportItem::Extract()
 
 	uint64 value = 0;
 	memcpy(&value, report + fByteOffset, fByteCount);
+	value = B_LENDIAN_TO_HOST_INT64(value);
 	fData = (uint32)(value >> fShift) & fMask;
 
 	if (Signed()) {
@@ -101,11 +103,13 @@ HIDReportItem::Insert()
 	// see Extract() for why this needs 64 bits
 	uint64 value = 0;
 	memcpy(&value, report + fByteOffset, fByteCount);
+	value = B_LENDIAN_TO_HOST_INT64(value);
 	value &= ~((uint64)fMask << fShift);
 
 	if (fValid)
 		value |= (uint64)(fData & fMask) << fShift;
 
+	value = B_HOST_TO_LENDIAN_INT64(value);
 	memcpy(report + fByteOffset, &value, fByteCount);
 	return B_OK;
 }

@@ -7,6 +7,8 @@
 //!	Driver for USB Human Interface Devices.
 
 
+#include <ByteOrder.h>
+
 #include "AppleTouchpadProtocolHandler.h"
 #include "Driver.h"
 #include "HIDDevice.h"
@@ -136,7 +138,7 @@ HIDDevice::HIDDevice(usb_device device, const usb_configuration_info *config,
 			if (generic.descriptor_type == B_USB_HID_DESCRIPTOR_HID) {
 				hidDescriptor = (usb_hid_descriptor *)&generic;
 				descriptorLength
-					= hidDescriptor->descriptor_info[0].descriptor_length;
+					= B_LENDIAN_TO_HOST_INT16(hidDescriptor->descriptor_info[0].descriptor_length);
 				break;
 			}
 		}
@@ -163,7 +165,7 @@ HIDDevice::HIDDevice(usb_device device, const usb_configuration_info *config,
 				"\n", result, descriptorLength);
 			if (result == B_OK) {
 				descriptorLength
-					= hidDescriptor->descriptor_info[0].descriptor_length;
+					= B_LENDIAN_TO_HOST_INT16(hidDescriptor->descriptor_info[0].descriptor_length);
 			} else {
 				descriptorLength = 256; /* XXX */
 				TRACE_ALWAYS("failed to get HID descriptor, trying with a "

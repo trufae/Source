@@ -4,6 +4,7 @@
  */
 
 #ifndef USERLAND_HID
+#include <ByteOrder.h>
 #include "Driver.h"
 #else
 #include "UserlandHID.h"
@@ -99,11 +100,11 @@ HIDParser::ParseReportDescriptor(const uint8 *reportDescriptor,
 					break;
 
 				case 2:
-					data = shortItem->data.as_uint16[0];
+					data = B_LENDIAN_TO_HOST_INT16(shortItem->data.as_uint16[0]);
 					break;
 
 				case 4:
-					data = shortItem->data.as_uint32;
+					data = B_LENDIAN_TO_HOST_INT32(shortItem->data.as_uint32);
 					break;
 
 				default:
@@ -200,9 +201,10 @@ HIDParser::ParseReportDescriptor(const uint8 *reportDescriptor,
 					if (!localState.string_index_set)
 						localState.string_index = localState.string_minimum;
 
-					main_item_data *mainData = (main_item_data *)&data;
+					main_item_data_converter itemData;
+					itemData.flat_data = data;
 					result = target->AddMainItem(globalState, localState,
-						*mainData, collection);
+						itemData.main_data, collection);
 					if (result != B_OK)
 						break;
 				}

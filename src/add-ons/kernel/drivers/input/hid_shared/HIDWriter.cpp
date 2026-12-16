@@ -4,6 +4,7 @@
  */
 
 #ifndef USERLAND_HID
+#include <ByteOrder.h>
 #include "Driver.h"
 #else
 #include "UserlandHID.h"
@@ -224,10 +225,10 @@ HIDWriter::WriteShortItem(uint8 type, uint8 tag, uint32 value)
 			item.data.as_uint8[0] = value;
 			return Write(&item, sizeof(item_prefix) + sizeof(uint8));
 		case 2:
-			item.data.as_uint16[0] = value;
+			item.data.as_uint16[0] = B_HOST_TO_LENDIAN_INT16(value);
 			return Write(&item, sizeof(item_prefix) + sizeof(uint16));
 		case 3:
-			item.data.as_uint32 = value;
+			item.data.as_uint32 = B_HOST_TO_LENDIAN_INT32(value);
 			return Write(&item, sizeof(item_prefix) + sizeof(uint32));
 	}
 

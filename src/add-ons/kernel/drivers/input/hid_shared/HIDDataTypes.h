@@ -6,6 +6,7 @@
 #define HID_DATA_TYPES_H
 
 
+#include <ByteOrder.h>
 #include <lendian_bitfield.h>
 
 
@@ -101,7 +102,7 @@ typedef struct long_item {
 
 
 typedef struct main_item_data {
-	B_LBITFIELD16_9(
+	B_LBITFIELD16_10(
 		data_constant	: 1,
 		array_variable	: 1,
 		relative		: 1,
@@ -110,10 +111,9 @@ typedef struct main_item_data {
 		no_preferred	: 1,
 		null_state		: 1,
 		is_volatile		: 1,
-		bits_bytes		: 1
+		bits_bytes		: 1,
+		reserved		: 7
 	);
-
-	//uint8			reserved[2];
 } _PACKED main_item_data;
 
 
@@ -126,8 +126,13 @@ typedef union main_item_data_converter {
 typedef struct usage_value {
 	union {
 		struct {
+#if B_HOST_IS_BENDIAN
+			uint16	usage_page;
+			uint16	usage_id;
+#else
 			uint16	usage_id;
 			uint16	usage_page;
+#endif
 		} _PACKED s;
 		uint32		extended;
 	} u;
