@@ -38,7 +38,7 @@ public:
 	status_t StopThreads();
 
 private:
-	inline uchar _NextParseChar();
+	inline bool _NextParseChar(uchar& character);
 
 	// Initialize TermParse and PtyReader thread.
 	status_t _InitTermParse();

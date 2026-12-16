@@ -57,21 +57,20 @@ extern const char* gLineDrawCharacterSet[]; /* may be used for G0, G1, G2, G3 */
 
 
 //! Get char from pty reader buffer.
-inline uchar
-TermParse::_NextParseChar()
+inline bool
+TermParse::_NextParseChar(uchar& character)
 {
-	if (fParserBufferOffset >= fParserBufferSize) {
-		// parser buffer empty
-		status_t error = _ReadParserBuffer();
-		if (error != B_OK)
-			throw error;
-	}
+	// Closing the PTY wakes the parser by deleting the reader semaphore.
+	// End parsing even when the last character or escape sequence is partial.
+	if (fParserBufferOffset >= fParserBufferSize && _ReadParserBuffer() != B_OK)
+		return false;
 
 #ifdef USE_DEBUG_SNAPSHOTS
 	fBuffer->CaptureChar(fParserBuffer[fParserBufferOffset]);
 #endif
 
-	return fParserBuffer[fParserBufferOffset++];
+	character = fParserBuffer[fParserBufferOffset++];
+	return true;
 }
 
 
@@ -395,7 +394,9 @@ TermParse::EscParse()
 
 	while (!fQuitting) {
 		try {
-			uchar c = _NextParseChar();
+			uchar c;
+			if (!_NextParseChar(c))
+				return B_OK;
 
 			//DumpState(groundtable, parsestate, c);
 
@@ -435,7 +436,8 @@ TermParse::EscParse()
 						case B_JIS_CONVERSION:
 						case B_BIG5_CONVERSION:
 							cbuf[srcLen++] = c;
-							c = _NextParseChar();
+							if (!_NextParseChar(c))
+								return B_OK;
 							cbuf[srcLen++] = c;
 							break;
 
@@ -443,7 +445,8 @@ TermParse::EscParse()
 							cbuf[srcLen++] = c;
 							do {
 								// GBK-compatible codepoints are 2-bytes long
-								c = _NextParseChar();
+								if (!_NextParseChar(c))
+									return B_OK;
 								cbuf[srcLen++] = c;
 
 								// GB18030 extends GBK with 4-byte codepoints
@@ -497,7 +500,8 @@ TermParse::EscParse()
 
 				case CASE_SJIS_INSTRING:
 					cbuf[srcLen++] = c;
-					c = _NextParseChar();
+					if (!_NextParseChar(c))
+						return B_OK;
 					cbuf[srcLen++] = c;
 
 					convert_to_utf8(currentEncoding, cbuf, &srcLen,
@@ -507,7 +511,8 @@ TermParse::EscParse()
 
 				case CASE_UTF8_2BYTE:
 					cbuf[srcLen++] = c;
-					c = _NextParseChar();
+					if (!_NextParseChar(c))
+						return B_OK;
 					if (groundtable[c] != CASE_UTF8_INSTRING)
 						break;
 					cbuf[srcLen++] = c;
@@ -524,7 +529,8 @@ TermParse::EscParse()
 					cbuf[srcLen++] = c;
 
 					do {
-						c = _NextParseChar();
+						if (!_NextParseChar(c))
+							return B_OK;
 						if (groundtable[c] != CASE_UTF8_INSTRING) {
 							srcLen = 0;
 							break;
@@ -562,7 +568,9 @@ TermParse::EscParse()
 					}
 
 					if (set > -1) {
-						char page = _NextParseChar();
+						uchar page;
+						if (!_NextParseChar(page))
+							return B_OK;
 						switch (page) {
 							case '0':
 								fCharacterSets[set] = gLineDrawCharacterSet;
@@ -1161,7 +1169,8 @@ TermParse::EscParse()
 						bool isParsed = false;
 						int32 skipCount = 0; // take care about UTF-8 characters
 						for (uint i = 0; !isParsed && i < sizeof(params); i++) {
-							params[i] = _NextParseChar();
+							if (!_NextParseChar(params[i]))
+								return B_OK;
 
 							if (skipCount > 0) {
 								skipCount--;
