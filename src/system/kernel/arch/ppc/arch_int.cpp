@@ -18,6 +18,7 @@
 #include <device_manager.h>
 #include <kscheduler.h>
 #include <interrupt_controller.h>
+#include <ksyscalls.h>
 #include <smp.h>
 #include <thread.h>
 #include <timer.h>
@@ -96,11 +97,53 @@ print_iframe(struct iframe *frame)
 }
 
 
+static void
+handle_syscall(iframe* frame)
+{
+	const uint32 number = frame->r0;
+	if (number >= (uint32)kSyscallCount) {
+		frame->r3 = B_BAD_VALUE;
+		return;
+	}
+
+	// PPC32 SysV passes words in r3-r10, then above the stack linkage
+	// area. The generated argument offsets include 64-bit alignment.
+	alignas(8) uint32 args[2 * MAX_SYSCALL_PARAMETERS] = {
+		frame->r3, frame->r4, frame->r5, frame->r6,
+		frame->r7, frame->r8, frame->r9, frame->r10
+	};
+	size_t size = kSyscallInfos[number].parameter_size;
+	if (size > sizeof(args)) {
+		frame->r3 = B_BAD_VALUE;
+		return;
+	}
+
+	enable_interrupts();
+	if (size > 8 * sizeof(uint32)) {
+		size_t extra = size - 8 * sizeof(uint32);
+		if (!is_user_address_range((void*)frame->r1, 8 + extra)
+			|| user_memcpy(args + 8, (void*)(frame->r1 + 8), extra) != B_OK) {
+			frame->r3 = B_BAD_ADDRESS;
+			return;
+		}
+	}
+
+	uint64 result = 0;
+	syscall_dispatcher(number, args, &result);
+	if (kExtendedSyscallInfos[number].return_type.size == 8) {
+		frame->r3 = result >> 32;
+		frame->r4 = (uint32)result;
+	} else
+		frame->r3 = (uint32)result;
+}
+
+
 extern "C" void ppc_exception_entry(int vector, struct iframe *iframe);
 void
 ppc_exception_entry(int vector, struct iframe *iframe)
 {
-	if (vector != 0x900) {
+	if (vector != 0x900 && vector != 0x300 && vector != 0x400
+		&& vector != 0x500 && vector != 0xc00) {
 		dprintf("ppc_exception_entry: time %lld vector 0x%x, iframe %p, "
 			"srr0: %p\n", system_time(), vector, iframe, (void*)iframe->srr0);
 	}
@@ -112,6 +155,10 @@ ppc_exception_entry(int vector, struct iframe *iframe)
 		ppc_push_iframe(&thread->arch_info.iframes, iframe);
 	else
 		ppc_push_iframe(&gBootFrameStack, iframe);
+
+	bool fromUser = (iframe->srr1 & MSR_PRIVILEGE_LEVEL) != 0;
+	if (fromUser)
+		thread_at_kernel_entry(system_time());
 
 	switch (vector) {
 		case 0x100: // system reset
@@ -164,11 +211,10 @@ ppc_exception_entry(int vector, struct iframe *iframe)
 
 			addr_t newip;
 
-			vm_page_fault(iframe->dar, iframe->srr0,
-				iframe->dsisr & (1 << 25), // store or load
-				false,
-				iframe->srr1 & (1 << 14), // was the system in user or supervisor
-				&newip);
+			bool instruction = vector == 0x400;
+			vm_page_fault(instruction ? iframe->srr0 : iframe->dar, iframe->srr0,
+				!instruction && (iframe->dsisr & (1 << 25)) != 0,
+				instruction, fromUser, &newip);
 			if (newip != 0) {
 				// the page fault handler wants us to modify the iframe to set the
 				// IP the cpu will return to to be this ip
@@ -185,13 +231,11 @@ ppc_exception_entry(int vector, struct iframe *iframe)
 				break;
 			}
 
-dprintf("handling I/O interrupts...\n");
 			int irq;
 			while ((irq = sPIC->acknowledge_io_interrupt(sPICCookie)) >= 0) {
 // TODO: correctly pass level-triggered vs. edge-triggered to the handler!
-				io_interrupt_handler(irq, true);
+				io_interrupt_handler(irq, B_LEVEL_TRIGGERED);
 			}
-dprintf("handling I/O interrupts done\n");
 			break;
 		}
 
@@ -208,7 +252,13 @@ dprintf("handling I/O interrupts done\n");
 			timer_interrupt();
 			break;
 		case 0xc00: // system call
-			panic("system call exception: unimplemented\n");
+			if (fromUser) {
+				thread->arch_info.syscallArgs = ((uint64)iframe->r3 << 32)
+					| iframe->r4;
+				handle_syscall(iframe);
+			} else
+				panic("PowerPC system call from kernel mode");
+
 			break;
 		case 0xd00: // trace exception
 			panic("trace exception: unimplemented\n");
@@ -246,7 +296,7 @@ dprintf("handling I/O interrupts done\n");
 	}
 
 	cpu_status state = disable_interrupts();
-	if (thread->post_interrupt_callback != NULL) {
+	if (thread != NULL && thread->post_interrupt_callback != NULL) {
 		void (*callback)(void*) = thread->post_interrupt_callback;
 		void* data = thread->post_interrupt_data;
 
@@ -256,11 +306,27 @@ dprintf("handling I/O interrupts done\n");
 		restore_interrupts(state);
 
 		callback(data);
-	} else if (thread->cpu->invoke_scheduler) {
+	} else if (thread != NULL && thread->cpu->invoke_scheduler) {
 		SpinLocker schedulerLocker(thread->scheduler_lock);
 		scheduler_reschedule(B_THREAD_READY);
 		schedulerLocker.Unlock();
 		restore_interrupts(state);
+	}
+
+	// SRR0/SRR1 must not be overwritten by a nested interrupt during rfi.
+	disable_interrupts();
+	if (fromUser) {
+		if (vector == 0xc00)
+			atomic_and(&thread->flags, ~THREAD_FLAGS_SYSCALL_RESTARTED);
+		enable_interrupts();
+		thread_at_kernel_exit();
+		if (vector == 0xc00 && (thread->flags & THREAD_FLAGS_RESTART_SYSCALL)) {
+			atomic_and(&thread->flags, ~THREAD_FLAGS_RESTART_SYSCALL);
+			atomic_or(&thread->flags, THREAD_FLAGS_SYSCALL_RESTARTED);
+			iframe->r3 = thread->arch_info.syscallArgs >> 32;
+			iframe->r4 = (uint32)thread->arch_info.syscallArgs;
+			iframe->srr0 -= 4;
+		}
 	}
 
 	// pop iframe
@@ -307,8 +373,11 @@ arch_int_init_post_vm(kernel_args *args)
 	dprintf("exception handlers at %p\n", handlers);
 
 	// copy the handlers into this area
-	memcpy(handlers, &__irqvec_start, args->arch_args.exception_handlers.size);
-	arch_cpu_sync_icache(handlers, args->arch_args.exception_handlers.size);
+	size_t vectorSize = (addr_t)&__irqvec_end - (addr_t)&__irqvec_start;
+	if (vectorSize > args->arch_args.exception_handlers.size)
+		panic("Exception vectors do not fit in the reserved area");
+	memcpy(handlers, &__irqvec_start, vectorSize);
+	arch_cpu_sync_icache(handlers, vectorSize);
 
 	// init the CPU exception contexts
 	int cpuCount = smp_get_num_cpus();
@@ -383,7 +452,7 @@ public:
 
 	void Rewind()
 	{
-		fNode = fDeviceManager->get_root_node();
+		fRoot = fNode = fDeviceManager->get_root_node();
 	}
 
 	bool HasNext() const
@@ -397,10 +466,12 @@ public:
 			return NULL;
 
 		device_node *foundNode = fNode;
+		// CompareTo(NULL) never matches. An empty attribute list matches all.
+		static const device_attr attributes[] = { {} };
 
 		// get first child
 		device_node *child = NULL;
-		if (fDeviceManager->get_next_child_node(fNode, NULL, &child)
+		if (fDeviceManager->get_next_child_node(fNode, attributes, &child)
 				== B_OK) {
 			// move to the child node
 			if (fParent != NULL)
@@ -411,13 +482,14 @@ public:
 		// no more children; backtrack to find the next sibling
 		} else {
 			while (fParent != NULL) {
-				if (fDeviceManager->get_next_child_node(fParent, NULL, &fNode)
-						== B_OK) {
+				if (fDeviceManager->get_next_child_node(fParent, attributes,
+						&fNode) == B_OK) {
 						// get_next_child_node() always puts the node
 					break;
 				}
 				fNode = fParent;
-				fParent = fDeviceManager->get_parent_node(fNode);
+				fParent = fNode == fRoot ? NULL
+					: fDeviceManager->get_parent_node(fNode);
 			}
 
 			// if we hit the root node again, we're done
@@ -432,6 +504,7 @@ public:
 
 private:
 	device_manager_info *fDeviceManager;
+	device_node	*fRoot;
 	device_node	*fNode;
 	device_node	*fParent;
 };
@@ -528,11 +601,19 @@ arch_int_init_post_device_manager(struct kernel_args *args)
 				driver_module_info *driver;
 				void *driverCookie;
 
-				deviceManager->get_driver(node, (driver_module_info **)&driver, (void **)&driverCookie);
+				if (deviceManager->get_driver(node, &driver, &driverCookie)
+						!= B_OK) {
+					continue;
+				}
 
-				sPIC = (interrupt_controller_module_info *)driver;
-				sPICCookie = driverCookie;
-				return B_OK;
+				for (PICModule* pic = picModules.Head(); pic != NULL;
+						pic = picModules.GetNext(pic)) {
+					if (&pic->module->info == driver) {
+						sPIC = pic->module;
+						sPICCookie = driverCookie;
+						return B_OK;
+					}
+				}
 			}
 		}
 	}
@@ -567,7 +648,11 @@ ppc_set_current_cpu_exception_context(struct ppc_cpu_exception_context *context)
 		return;
 	}
 
-	asm volatile("mtsprg0 %0" : : "r"(physicalPage + inPageOffset));
+	// SPRG0 is a single 32-bit register, even when phys_addr_t is 64-bit.
+	phys_addr_t address = physicalPage + inPageOffset;
+	if ((addr_t)address != address)
+		panic("Exception context outside the 32-bit physical address space");
+	asm volatile("mtsprg0 %0" : : "r"((addr_t)address) : "memory");
 }
 
 

@@ -6,7 +6,6 @@
 #define _KERNEL_ARCH_PPC_CPU_H
 
 
-#include <arch/ppc/arch_thread_types.h>
 #include <kernel.h>
 
 
