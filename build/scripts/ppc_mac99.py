@@ -12,11 +12,23 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 
 # HAIKU_BOOT_ARCHIVE_IMAGE_OFFSET in build/jam/ArchitectureRules.
 ARCHIVE_OFFSET = 384 * 1024
-
+MILESTONES = (
+    b"Welcome to kernel debugger output!",
+    b"using Classic paging",
+    b"scheduler_init:",
+    b"openpic_init_driver(): Successfully initialized!",
+    b"get_boot_partitions(): boot method type:",
+    b"Mounted boot partition: /dev/disk/openfirmware/cd/raw",
+    b"usb ohci -1: successfully started the controller",
+    b"loaded driver /boot/system/add-ons/kernel/drivers/dev/input/usb_hid",
+    b"gmac: UniNorth Ethernet ready",
+    b"app_server: desktop is ",
+)
 
 
 def prepare_icu_data(library, readelf):
@@ -331,6 +343,247 @@ service x-vnd.Be-TSKB {
             output.replace(image)
 
 
+def has_test_tone(samples):
+    # Require both channels to contain a full second of the expected tone.
+    for offset in range(0, len(samples) - 96000 + 1, 12000):
+        for channel in (0, 1):
+            values = samples[offset + channel:offset + 96000:2]
+            if min(values) >= -1000 or max(values) <= 1000:
+                break
+            crossings = sum(a < 0 <= b for a, b in zip(values, values[1:]))
+            if not 180 <= crossings <= 195:
+                break
+        else:
+            return True
+    return False
+
+
+def check_desktop(vm, work):
+    deadline = time.monotonic() + 300
+    console = work / "console.log"
+    log = b""
+
+    def check_vm(stage):
+        nonlocal log
+        if console.exists():
+            data = console.read_bytes()
+            sys.stdout.buffer.write(data[len(log):])
+            sys.stdout.buffer.flush()
+            log = data
+            if any(error in log for error in (b"PANIC:", b"kdebug>", b"vm_page_fault:", b"DEBUGGER:",
+                                              b"thread_hit_serious_debug_event")):
+                raise SystemExit("Guest fault while waiting for " + stage)
+        if vm.poll() is not None:
+            raise SystemExit("QEMU exited while waiting for " + stage)
+        if time.monotonic() >= deadline:
+            raise SystemExit("Timed out waiting for " + stage)
+
+    def monitor(command):
+        vm.stdin.write((command + "\n").encode())
+        vm.stdin.flush()
+
+    def move(dx, dy):
+        monitor(f"mouse_move {dx} {dy}")
+        time.sleep(0.4)
+
+    def click(button=1):
+        monitor(f"mouse_button {button}")
+        time.sleep(0.2)
+        monitor("mouse_button 0")
+
+    def open_menu():
+        # Anchor in the upper right corner, then click the Deskbar logo.
+        move(90, -85)
+        move(-19, 3)
+        click()
+        time.sleep(1)
+
+    def type_command(command):
+        keys = {" ": "spc", ".": "dot", "-": "minus", ">": "shift-dot", "/": "slash", "\n": "ret"}
+        for char in command + "\n":
+            key = "shift-" + char.lower() if char.isupper() else keys.get(char, char)
+            monitor(f"sendkey {key} 50")
+            time.sleep(0.13)
+
+    def screen():
+        # Read the guest framebuffer, including its software cursor.
+        dump = work / "screen.ppm"
+        dump.unlink(missing_ok=True)
+        monitor("screendump screen.ppm")
+        header = b"P6\n800 600\n255\n"
+        while True:
+            time.sleep(0.1)
+            check_vm("an 800x600 framebuffer")
+            if dump.exists() and dump.stat().st_size >= len(header) + 800 * 600 * 3:
+                data = dump.read_bytes()
+                if not data.startswith(header):
+                    raise SystemExit("Unexpected QEMU framebuffer format")
+                return data[len(header):]
+
+    def region(pixels, x, y, width, height):
+        start = 3 * (y * 800 + x)
+        stride = 800 * 3
+        return b"".join(pixels[i:i + 3 * width]
+                        for i in range(start, start + height * stride, stride))
+
+    def detailed(pixels, x, y, width, height):
+        # A plain desktop region has one color. Allow font rasterization
+        # and clock changes without tying the check to a reference image.
+        area = region(pixels, x, y, width, height)
+        return len(set(zip(area[::3], area[1::3], area[2::3]))) > 8
+
+    for marker in MILESTONES:
+        while marker not in log:
+            check_vm(marker.decode())
+            time.sleep(0.2)
+
+    # The fresh profile has Tracker's Trash at top left and Deskbar at
+    # top right. Avoid the clock when checking whether the cursor moved.
+    while True:
+        check_vm("Tracker and Deskbar")
+        before = screen()
+        if detailed(before, 12, 12, 66, 60) and detailed(before, 670, 2, 125, 98):
+            break
+        time.sleep(0.5)
+
+    time.sleep(4)
+    before = screen()
+    monitor("mouse_move -16 -9")
+    while True:
+        check_vm("cursor movement")
+        moved = screen()
+        if (region(before, 390, 290, 40, 40) != region(moved, 390, 290, 40, 40)
+                and region(before, 300, 240, 90, 90) != region(moved, 300, 240, 90, 90)):
+            break
+        time.sleep(0.2)
+
+    background = region(moved, 370, 310, 120, 110)
+    click(2)
+    while True:
+        check_vm("Tracker's context menu")
+        if detailed(screen(), 370, 310, 120, 110):
+            break
+        time.sleep(0.2)
+    # Tracker can still be building submenus during the first repaint.
+    # Wait for the pointer outside the menu before clicking to dismiss it.
+    time.sleep(2)
+    move(-30, -21)
+    while True:
+        check_vm("the pointer outside the menu")
+        frame = screen()
+        if detailed(frame, 145, 120, 110, 95) and detailed(frame, 370, 310, 120, 110):
+            break
+        time.sleep(0.2)
+    # BMenu polls the buttons and can leave sticky mode on press. In that
+    # case it needs the release before the menu can close.
+    monitor("mouse_button 1")
+    time.sleep(0.6)
+    monitor("mouse_button 0")
+    # A repaint can briefly leave a blank menu. Wait for the original
+    # desktop pixels to return and stay visible.
+    clear_frames = 0
+    while clear_frames < 3:
+        check_vm("left click to dismiss Tracker's menu")
+        time.sleep(0.3)
+        if region(screen(), 370, 310, 120, 110) != background:
+            clear_frames = 0
+        else:
+            clear_frames += 1
+    time.sleep(0.4)
+    after = screen()
+    if region(after, 370, 310, 120, 110) != background:
+        raise SystemExit("Left click did not dismiss Tracker's menu")
+    if not detailed(after, 670, 2, 125, 98):
+        raise SystemExit("Deskbar disappeared after mouse input")
+
+    # Check the Applications submenu and launch the direct Terminal link.
+    open_menu()
+    move(-30, 30)
+    while not detailed(screen(), 345, 210, 115, 120):
+        check_vm("Deskbar applications")
+        time.sleep(0.3)
+    move(0, 8)
+    move(0, 8)
+    click()
+    while not detailed(screen(), 52, 72, 65, 12):
+        check_vm("the Bash prompt")
+        time.sleep(0.3)
+
+    # This exercises keyboard input, the PTY, fork/exec and the guest's
+    # actual uname binary. Only the result goes to the serial log.
+    type_command("uname -sm >/dev/dprintf")
+    while b"Haiku ppc" not in log:
+        check_vm("uname -sm output")
+        time.sleep(0.2)
+    type_command("ifconfig >/dev/dprintf")
+    while b"inet addr: 10.0.2.15" not in log:
+        check_vm("DHCP on the QEMU network")
+        time.sleep(0.2)
+    type_command("ping -q -c 1 10.0.2.2 >/dev/dprintf")
+    while b"1 packets received" not in log:
+        check_vm("a reply from the QEMU gateway")
+        time.sleep(0.2)
+    # SimplePlayerTest sends a triangle wave, period 256 samples at 48 kHz,
+    # through BSoundPlayer, the mixer, hmulti_audio and the USB endpoint.
+    # Inspect the actual stereo output of QEMU. The RIFF size is not
+    # finalized until QEMU closes the WAV file.
+    capture = work / "audio.wav"
+    start = capture.stat().st_size
+    type_command("SimplePlayerTest")
+    # Allow playback to finish before sending input to the shell again.
+    time.sleep(5.5)
+    while True:
+        check_vm("USB audio from SimplePlayerTest")
+        time.sleep(0.5)
+        with capture.open("rb") as wav:
+            header = wav.read(44)
+            if len(header) < 44:
+                continue
+            if (header[:4] != b"RIFF" or header[8:12] != b"WAVE"
+                    or header[22:28] != bytes.fromhex("0200 80bb0000")
+                    or header[34:36] != b"\x10\x00"):
+                raise SystemExit("Expected 48 kHz 16-bit stereo PCM from QEMU")
+            wav.seek(max(44, start))
+            frames = array("h", wav.read())
+            if sys.byteorder == "big":
+                frames.byteswap()
+        if has_test_tone(frames):
+            break
+    type_command("exit")
+    while detailed(screen(), 52, 72, 65, 12):
+        check_vm("Terminal to exit")
+        time.sleep(0.3)
+
+    # Mount > Settings queries mount_server. Wait longer than Tracker's
+    # reply timeout and check the two selected defaults on a fresh CD.
+    open_menu()
+    move(-33, 10)
+    time.sleep(1)
+    move(31, 0)
+    move(0, 15)
+    click()
+    time.sleep(3)
+    settings = screen()
+    for y in (190, 274):
+        red, green, blue = region(settings, 257, y, 1, 1)
+        if not red < green < blue or blue - red < 60 or green > 100:
+            raise SystemExit("Tracker did not load the mount server settings")
+
+
+def check_boot(command):
+    with tempfile.TemporaryDirectory() as work, subprocess.Popen(
+            command + ["-monitor", "stdio", "-serial", "file:console.log"],
+            cwd=work, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as vm:
+        try:
+            check_desktop(vm, Path(work))
+        finally:
+            try:
+                vm.communicate(b"quit\n", timeout=3)
+            except subprocess.TimeoutExpired:
+                vm.kill()
+    print("\nPowerPC desktop, mouse, Terminal, uname, DHCP, ping, USB audio and mount settings passed.")
+
+
 def needs_legacy_input(image):
     # On a Mac99 CD the ISO directory records precede the boot archive.
     # The first desktop images shipped only the PCI input drivers. Adding
@@ -352,8 +605,10 @@ def main():
     parser.add_argument("--audio", help="QEMU audio driver (e.g. coreaudio, sdl, none)")
     parser.add_argument("--legacy-input", action="store_true",
                         help="also attach serial mouse and VirtIO keyboard for older images")
+    modes = parser.add_mutually_exclusive_group()
     parser.add_argument("--headless", action="store_true", help="use only the serial console")
-    parser.add_argument("--image-only", action="store_true", help="skip QEMU")
+    modes.add_argument("--image-only", action="store_true", help="skip QEMU")
+    modes.add_argument("--smoke", action="store_true", help="test the desktop, input and shell")
     args = parser.parse_args()
     if args.build_dir:
         fonts = args.font_dir or args.image.parent / "fonts"
@@ -378,16 +633,22 @@ def main():
         command.extend(["-chardev", "msmouse,id=mouse", "-device",
                         "pci-serial,addr=0xf,chardev=mouse", "-device",
                         "virtio-keyboard-pci,addr=0x10"])
-    backend = args.audio or ("none" if args.headless else
-                             "coreaudio" if sys.platform == "darwin" else "sdl")
-    audio = backend + ",id=sound"
+    if args.smoke:
+        audio = "wav,id=sound,path=audio.wav,out.frequency=48000"
+    else:
+        backend = args.audio or ("none" if args.headless else
+                                 "coreaudio" if sys.platform == "darwin" else "sdl")
+        audio = backend + ",id=sound"
     command.extend(["-audiodev", audio, "-device", "usb-audio,audiodev=sound,port=3",
                     "-g", "800x600x32"])
-    if args.headless:
+    if args.headless or args.smoke:
         command.extend(["-display", "none"])
     elif sys.platform == "darwin":
         command.extend(["-display", "cocoa,zoom-to-fit=on,zoom-interpolation=off"])
-    os.execvp(command[0], command + ["-serial", "mon:stdio"])
+    if args.smoke:
+        check_boot(command)
+    else:
+        os.execvp(command[0], command + ["-serial", "mon:stdio"])
 
 
 if __name__ == "__main__":
