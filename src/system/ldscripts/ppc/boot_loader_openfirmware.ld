@@ -25,6 +25,7 @@ SECTIONS
 		__ctor_end = .;
 
 		__data_start = .;
+		*(_haiku_revision)
 		*(.data .gnu.linkonce.d.*)
 		*(.data.rel.ro.local .data.rel.ro*)
 		*(.got .got2)

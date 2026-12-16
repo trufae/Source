@@ -34,9 +34,10 @@ platform_add_boot_device(struct stage2_args *args, NodeList *devicesList)
 {
 	// print out the boot path (to be removed later?)
 
-	int length = of_getprop(gChosen, "bootpath", sBootPath, sizeof(sBootPath));
-	if (length <= 1)
+	int length = of_getprop(gChosen, "bootpath", sBootPath, sizeof(sBootPath) - 1);
+	if (length <= 1 || length >= (int)sizeof(sBootPath))
 		return B_ENTRY_NOT_FOUND;
+	sBootPath[length] = '\0';
 	printf("boot path = \"%s\"\n", sBootPath);
 
 	intptr_t node = of_finddevice(sBootPath);
@@ -89,6 +90,12 @@ platform_add_boot_device(struct stage2_args *args, NodeList *devicesList)
 			printf("boot device is not a block device!\n");
 			return B_ENTRY_NOT_FOUND;
 		}
+
+		// OpenBIOS includes the loader filename in the CD boot path.
+		// Open the block device itself so we can scan the whole medium.
+		char* arguments = strrchr(sBootPath, ':');
+		if (arguments != NULL && arguments[1] == '\\')
+			*arguments = '\0';
 	} else
 		printf("could not open boot path.\n");
 

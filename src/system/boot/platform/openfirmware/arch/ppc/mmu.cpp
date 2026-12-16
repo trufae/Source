@@ -22,6 +22,7 @@
 #include <arch_mmu.h>
 #include <kernel.h>
 
+#include "machine.h"
 #include "support.h"
 
 
@@ -32,6 +33,8 @@
 //		11 - read only
 #define PAGE_READ_ONLY	0x01
 #define PAGE_READ_WRITE	0x02
+
+#define EXCEPTION_VECTOR_SIZE (2 * B_PAGE_SIZE)
 
 // NULL is actually a possible physical address...
 //#define PHYSINVAL ((void *)-1)
@@ -206,6 +209,10 @@ static void
 fill_page_table_entry(page_table_entry *entry, uint32 virtualSegmentID,
 	void *virtualAddress, void *physicalAddress, uint8 mode, bool secondaryHash)
 {
+	// With Ks=0 and Kp=1, PP=0 gives supervisor-only access.
+	if ((addr_t)virtualAddress >= KERNEL_BASE)
+		mode &= ~0x3;
+
 	// lower 32 bit - set at once
 	((uint32 *)entry)[1]
 		= (((uint32)physicalAddress / B_PAGE_SIZE) << 12) | mode;
@@ -281,6 +288,43 @@ map_range(void *virtualAddress, void *physicalAddress, size_t size, uint8 mode)
 }
 
 
+static bool
+is_openbios_mac()
+{
+	const uint32 flags = MACHINE_MAC | MACHINE_QEMU;
+	return (gMachine & flags) == flags;
+}
+
+
+static status_t
+map_openbios_devices()
+{
+	// OpenBIOS accesses the SCC and ATA registers through the MacIO PCI BAR,
+	// but doesn't include that range in the MMU translations property.
+	intptr_t node = of_finddevice("mac-io");
+	uint32 bar[5];
+	if (node == OF_FAILED || of_getprop(node, "assigned-addresses", bar,
+			sizeof(bar)) != sizeof(bar) || bar[1] != 0 || bar[3] != 0) {
+		return B_ERROR;
+	}
+
+	addr_t base = bar[2];
+	size_t size = bar[4];
+	if (size == 0 || base + size < base || (base | size) % B_PAGE_SIZE != 0
+		|| is_physical_memory((void*)base)
+		|| is_virtual_allocated((void*)base, size)
+		|| insert_virtual_allocated_range(base, size) != B_OK
+		|| insert_virtual_range_to_keep((void*)base, size) != B_OK) {
+		return B_ERROR;
+	}
+
+	const uint8 mode = 0x20 | 0x08 | PAGE_READ_WRITE;
+		// Cache-inhibited, guarded I/O.
+	map_range((void*)base, (void*)base, size, mode);
+	return B_OK;
+}
+
+
 static status_t
 find_allocated_ranges(void *oldPageTable, void *pageTable,
 	page_table_entry_group **_physicalPageTable, void **_exceptionHandlers)
@@ -311,11 +355,18 @@ find_allocated_ranges(void *oldPageTable, void *pageTable,
 	}
 	length = length / sizeof(struct translation_map);
 	uint32 total = 0;
+	bool identityCode = false;
+	bool identityStack = false;
 	dprintf("found %d translations\n", length);
 
 	for (int i = 0; i < length; i++) {
 		struct translation_map *map = &translations[i];
 		bool keepRange = true;
+		if (map->virtual_address == map->physical_address) {
+			addr_t base = (addr_t)map->virtual_address;
+			identityCode |= (addr_t)&arch_mmu_init - base < (size_t)map->length;
+			identityStack |= (addr_t)&translations - base < (size_t)map->length;
+		}
 		TRACE("%i: map: %p, length %d -> physical: %p, mode %d\n", i,
 			map->virtual_address, map->length,
 			map->physical_address, map->mode);
@@ -340,7 +391,8 @@ find_allocated_ranges(void *oldPageTable, void *pageTable,
 				// we keep it explicitely anyway
 		}
 		if ((addr_t)map->physical_address <= 0x100
-			&& (addr_t)map->physical_address + map->length >= 0x1000) {
+			&& (addr_t)map->physical_address + map->length
+				>= EXCEPTION_VECTOR_SIZE) {
 			dprintf("%i: found exception handlers at va %p\n", i,
 				map->virtual_address);
 			*_exceptionHandlers = map->virtual_address;
@@ -381,6 +433,39 @@ find_allocated_ranges(void *oldPageTable, void *pageTable,
 		total += map->length;
 	}
 	dprintf("total size kept: %" B_PRIu32 "\n", total);
+
+	if (is_openbios_mac() && (!identityCode || !identityStack))
+		return B_ERROR;
+
+	// OpenBIOS derives its allocator base from SDR1. Reserve fresh storage
+	// below the new hash table, keeping the old heap and its pointers intact.
+	if (is_openbios_mac() && *_physicalPageTable != oldPageTable) {
+		bool found = false;
+		for (int i = 0; i < length; i++) {
+			const translation_map& map = translations[i];
+			addr_t base = (addr_t)map.physical_address;
+			size_t size = (addr_t)oldPageTable - base;
+			if (base >= (addr_t)oldPageTable || size > (size_t)map.length)
+				continue;
+
+			addr_t heap = (addr_t)*_physicalPageTable - size;
+			if (size > (addr_t)*_physicalPageTable
+				|| is_virtual_allocated((void*)heap, size)
+				|| !is_physical_memory((void*)heap, size)
+				|| is_physical_allocated((void*)heap, size)
+				|| of_claim((void*)heap, size, 0) != (void*)heap
+				|| insert_physical_allocated_range(heap, size) != B_OK
+				|| insert_virtual_allocated_range(heap, size) != B_OK) {
+				return B_ERROR;
+			}
+			memset((void*)heap, 0, size);
+			map_range((void*)heap, (void*)heap, size, PAGE_READ_WRITE);
+			found = true;
+			break;
+		}
+		if (!found)
+			return B_ERROR;
+	}
 
 	// remove the boot loader code from the virtual ranges to keep in the
 	// kernel
@@ -826,8 +911,10 @@ arch_mmu_init(void)
 	// until we're about to take over the page table - we're mapping
 	// pages into our table using these values
 
-	for (int32 i = 0; i < 16; i++)
+	for (int32 i = 0; i < 16; i++) {
 		sSegments[i].virtual_segment_id = i;
+		sSegments[i].user_protection_key = 1;
+	}
 
 	// find already allocated ranges of physical memory
 	// and the virtual address space
@@ -877,15 +964,27 @@ arch_mmu_init(void)
 	}
 
 	if (exceptionHandlers == (void *)-1) {
-		// TODO: create mapping for the exception handlers
-		dprintf("Error: no mapping for the exception handlers!\n");
+		// OpenBIOS reserves the low exception vectors without mapping them.
+		if (is_virtual_allocated(NULL, EXCEPTION_VECTOR_SIZE)
+			|| insert_physical_allocated_range(0, EXCEPTION_VECTOR_SIZE) != B_OK
+			|| insert_virtual_allocated_range(0, EXCEPTION_VECTOR_SIZE) != B_OK) {
+			return B_ERROR;
+		}
+		exceptionHandlers = NULL;
+		map_range(NULL, NULL, EXCEPTION_VECTOR_SIZE, PAGE_READ_WRITE);
 	}
+
+	if (is_openbios_mac() && map_openbios_devices() != B_OK)
+		return B_ERROR;
 
 	// Set the Open Firmware memory callback. From now on the Open Firmware
 	// will ask us for memory.
 	arch_set_callback();
 
-	// set up new page table and turn on translation again
+	// OpenBIOS uses different segment IDs. Its identity-mapped loader and
+	// stack can run in real mode while we replace both the IDs and SDR1.
+	if (is_openbios_mac())
+		set_msr(MSR_FP_AVAILABLE | MSR_MACHINE_CHECK_ENABLED);
 
 	for (uint32 i = 0; i < 16; i++) {
 		ppc_set_segment_register((void *)(i * 0x10000000), sSegments[i]);
@@ -919,7 +1018,7 @@ arch_mmu_init(void)
 	gKernelArgs.arch_args.page_table.size = tableSize;
 
 	gKernelArgs.arch_args.exception_handlers.start = (addr_t)exceptionHandlers;
-	gKernelArgs.arch_args.exception_handlers.size = B_PAGE_SIZE;
+	gKernelArgs.arch_args.exception_handlers.size = EXCEPTION_VECTOR_SIZE;
 
 	return B_OK;
 }
