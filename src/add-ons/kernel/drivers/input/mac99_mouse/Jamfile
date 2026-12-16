@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons kernel drivers input mac99_mouse ;
+
+UsePrivateKernelHeaders ;
+UsePrivateHeaders input ;
+
+KernelAddon mac99_mouse : mac99_mouse.cpp ;

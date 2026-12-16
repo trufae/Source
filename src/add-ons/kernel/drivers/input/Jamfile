@@ -7,6 +7,9 @@ SubInclude HAIKU_TOP src add-ons kernel drivers input hyperv_kbd ;
 SubInclude HAIKU_TOP src add-ons kernel drivers input i2c_elan ;
 SubInclude HAIKU_TOP src add-ons kernel drivers input i2c_goodix ;
 SubInclude HAIKU_TOP src add-ons kernel drivers input i2c_hid ;
+if $(TARGET_KERNEL_ARCH) = ppc {
+	SubInclude HAIKU_TOP src add-ons kernel drivers input mac99_mouse ;
+}
 SubInclude HAIKU_TOP src add-ons kernel drivers input ps2_hid ;
 SubInclude HAIKU_TOP src add-ons kernel drivers input rmi4_smbus ;
 SubInclude HAIKU_TOP src add-ons kernel drivers input soc_buttons ;
