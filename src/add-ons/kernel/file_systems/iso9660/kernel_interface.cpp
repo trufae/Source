@@ -95,7 +95,9 @@ fs_identify_partition(int fd, partition_data* partition, void** _cookie)
 	iso9660_info* info = new iso9660_info;
 
 	status_t status = iso9660_fs_identify(fd, info);
-	if (status != B_OK) {
+	if (status != B_OK || info->max_blocks == 0
+		|| (info->block_size != 512 && info->block_size != 1024
+			&& info->block_size != 2048)) {
 		delete info;
 		return -1;
 	}
@@ -112,8 +114,8 @@ fs_scan_partition(int fd, partition_data* partition, void* _cookie)
 
 	partition->status = B_PARTITION_VALID;
 	partition->flags |= B_PARTITION_FILE_SYSTEM | B_PARTITION_READ_ONLY ;
-	partition->block_size = ISO_PVD_SIZE;
-	partition->content_size = ISO_PVD_SIZE * info->max_blocks;
+	partition->block_size = info->block_size;
+	partition->content_size = info->block_size * info->max_blocks;
 	partition->content_name = strdup(info->PreferredName());
 
 	if (partition->content_name == NULL)

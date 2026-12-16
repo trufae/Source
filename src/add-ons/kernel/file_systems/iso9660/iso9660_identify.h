@@ -37,6 +37,7 @@ struct iso9660_info {
 	char *iso9660_name;
 	char *joliet_name;
 
+	uint16 block_size;
 	off_t max_blocks;
 
 private:

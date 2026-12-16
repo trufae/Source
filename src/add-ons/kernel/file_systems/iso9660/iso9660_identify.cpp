@@ -130,7 +130,9 @@ static void dump_directory_record(iso9660_directory_record *record,
 iso9660_info::iso9660_info()
 	:
 	iso9660_name(NULL),
-	joliet_name(NULL)
+	joliet_name(NULL),
+	block_size(0),
+	max_blocks(0)
 {
 }
 
@@ -298,11 +300,11 @@ dump_primary_descriptor(iso9660_volume_descriptor *primary,
 	TRACE(("%s  size:                   %d\n", indent,
 		(int)B_LENDIAN_TO_HOST_INT32(primary->size)));
 	TRACE(("%s  set size:               %d\n", indent,
-		(int)B_LENDIAN_TO_HOST_INT32(primary->set_size)));
+		(int)B_LENDIAN_TO_HOST_INT16(primary->set_size)));
 	TRACE(("%s  sequence number:        %d\n", indent,
-		(int)B_LENDIAN_TO_HOST_INT32(primary->sequence_number)));
+		(int)B_LENDIAN_TO_HOST_INT16(primary->sequence_number)));
 	TRACE(("%s  logical block size:     %d\n", indent,
-		(int)B_LENDIAN_TO_HOST_INT32(primary->logical_block_size)));
+		(int)B_LENDIAN_TO_HOST_INT16(primary->logical_block_size)));
 	TRACE(("%s  path table size:        %d\n", indent,
 		(int)B_LENDIAN_TO_HOST_INT32(primary->path_table_size)));
 	TRACE(("%s  set identifier:         %.28s\n", indent,
@@ -384,7 +386,7 @@ iso9660_fs_identify(int deviceFD, iso9660_info *info)
 
 		// Read the block containing the current descriptor
 		error = read_pos(deviceFD, offset, (void *)&buffer, ISO_PVD_SIZE);
-		offset += ISO_PVD_SIZE;
+		offset += kVolumeDescriptorLength;
 		if (error < ISO_PVD_SIZE)
 			break;
 
@@ -433,7 +435,8 @@ iso9660_fs_identify(int deviceFD, iso9660_info *info)
 				}
 
 				info->SetISO9660Name(primary->identifier, i + 1);
-				info->max_blocks = B_LENDIAN_TO_HOST_INT32(primary->set_size);
+				info->block_size = B_LENDIAN_TO_HOST_INT16(primary->logical_block_size);
+				info->max_blocks = B_LENDIAN_TO_HOST_INT32(primary->size);
 				break;
 			}
 
