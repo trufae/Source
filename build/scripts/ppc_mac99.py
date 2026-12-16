@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Package a RenkuOS PowerPC development desktop on QEMU's Mac99."""
+"""Package and boot a RenkuOS PowerPC development desktop on QEMU's Mac99."""
 
 import argparse
 from array import array
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -330,20 +331,63 @@ service x-vnd.Be-TSKB {
             output.replace(image)
 
 
+def needs_legacy_input(image):
+    # On a Mac99 CD the ISO directory records precede the boot archive.
+    # The first desktop images shipped only the PCI input drivers. Adding
+    # a serial mouse to a USB-capable image can steal QEMU's pointer events.
+    with image.open("rb") as stream:
+        directory = stream.read(ARCHIVE_OFFSET)
+    return b"mac99_mouse" in directory and b"usb_hid" not in directory
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, help="path to the Mac99 ISO")
-    parser.add_argument("--build-dir", type=Path, required=True, help="recreate the ISO from Jam outputs")
+    parser.add_argument("--build-dir", type=Path, help="recreate the ISO from Jam outputs")
     parser.add_argument("--font-dir", type=Path,
                         help="DejaVu TTFs and LICENSE_DEJAVU (default: fonts beside ISO)")
     parser.add_argument("--package-dir", type=Path,
                         help="extracted PPC shell packages (default: packages beside ISO)")
+    parser.add_argument("--cpu", choices=("750", "7450"), default="750")
+    parser.add_argument("--audio", help="QEMU audio driver (e.g. coreaudio, sdl, none)")
+    parser.add_argument("--legacy-input", action="store_true",
+                        help="also attach serial mouse and VirtIO keyboard for older images")
+    parser.add_argument("--headless", action="store_true", help="use only the serial console")
+    parser.add_argument("--image-only", action="store_true", help="skip QEMU")
     args = parser.parse_args()
-    fonts = args.font_dir or args.image.parent / "fonts"
-    if not (fonts / "LICENSE_DEJAVU").is_file():
-        parser.error("--font-dir must contain DejaVu Sans fonts and LICENSE_DEJAVU")
-    packages = args.package_dir or args.image.parent / "packages"
-    make_image(args.build_dir, args.image, fonts, packages)
+    if args.build_dir:
+        fonts = args.font_dir or args.image.parent / "fonts"
+        if not (fonts / "LICENSE_DEJAVU").is_file():
+            parser.error("--font-dir must contain DejaVu Sans fonts and LICENSE_DEJAVU")
+        packages = args.package_dir or args.image.parent / "packages"
+        make_image(args.build_dir, args.image, fonts, packages)
+    elif args.image_only:
+        parser.error("--image-only requires --build-dir")
+    if args.image_only:
+        return
+
+    command = [
+        "qemu-system-ppc", "-M", "mac99,via=pmu", "-cpu", args.cpu,
+        "-m", "1024", "-smp", "1", "-netdev", "user,id=lan",
+        "-device", "sungem,addr=0x11,netdev=lan",
+        "-cdrom", str(args.image.resolve()), "-boot", "d",
+        "-prom-env", r"boot-device=cd:\BOOT.ELF;1",
+        "-prom-env", "output-device=scca", "-prom-env", "input-device=scca",
+    ]
+    if args.legacy_input or needs_legacy_input(args.image):
+        command.extend(["-chardev", "msmouse,id=mouse", "-device",
+                        "pci-serial,addr=0xf,chardev=mouse", "-device",
+                        "virtio-keyboard-pci,addr=0x10"])
+    backend = args.audio or ("none" if args.headless else
+                             "coreaudio" if sys.platform == "darwin" else "sdl")
+    audio = backend + ",id=sound"
+    command.extend(["-audiodev", audio, "-device", "usb-audio,audiodev=sound,port=3",
+                    "-g", "800x600x32"])
+    if args.headless:
+        command.extend(["-display", "none"])
+    elif sys.platform == "darwin":
+        command.extend(["-display", "cocoa,zoom-to-fit=on,zoom-interpolation=off"])
+    os.execvp(command[0], command + ["-serial", "mon:stdio"])
 
 
 if __name__ == "__main__":
