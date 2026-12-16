@@ -4,3 +4,6 @@ SubInclude HAIKU_TOP src add-ons kernel busses pci designware ;
 SubInclude HAIKU_TOP src add-ons kernel busses pci ecam ;
 SubInclude HAIKU_TOP src add-ons kernel busses pci plda ;
 SubInclude HAIKU_TOP src add-ons kernel busses pci x86 ;
+if $(TARGET_KERNEL_ARCH) = ppc {
+	SubInclude HAIKU_TOP src add-ons kernel busses pci uninorth ;
+}
