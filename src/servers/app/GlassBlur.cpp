@@ -12,12 +12,6 @@
 #include <Debug.h>
 
 
-// The pixel code reads B_RGBA32 as blue, green, red and alpha bytes in memory.
-#if B_HOST_IS_BENDIAN
-#	error "the glass blur expects B_RGBA32 pixels in little-endian order"
-#endif
-
-
 static const int32 kRadius = 3;
 static const int32 kPasses = 3;
 
@@ -221,7 +215,8 @@ GlassBlur::_BlurArea(uint8* bits, uint32 bytesPerRow, const clipping_rect& area,
 	uint32* pixels = &fPixels[0];
 	uint32* spare = &fSpare[0];
 
-	// Each pixel of the small picture is the average of four of the screen.
+	// B_RGBA32 stores BGRA bytes. Convert at the buffer boundaries so
+	// the intermediate blur always works with native 0xAARRGGBB words.
 	for (int32 y = 0; y < height; y++) {
 		const int32 y0 = top + 2 * y;
 		const int32 y1 = min_c(y0 + 1, bottom);
@@ -231,10 +226,10 @@ GlassBlur::_BlurArea(uint8* bits, uint32 bytesPerRow, const clipping_rect& area,
 		for (int32 x = 0; x < width; x++) {
 			const int32 x0 = left + 2 * x;
 			const int32 x1 = min_c(x0 + 1, right);
-			uint32 a = row0[x0];
-			uint32 b = row0[x1];
-			uint32 c = row1[x0];
-			uint32 d = row1[x1];
+			uint32 a = B_LENDIAN_TO_HOST_INT32(row0[x0]);
+			uint32 b = B_LENDIAN_TO_HOST_INT32(row0[x1]);
+			uint32 c = B_LENDIAN_TO_HOST_INT32(row1[x0]);
+			uint32 d = B_LENDIAN_TO_HOST_INT32(row1[x1]);
 			uint32 redBlue = ((a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff)
 				+ (d & 0xff00ff) + 0x020002) >> 2;
 			uint32 green = ((a & 0x00ff00) + (b & 0x00ff00) + (c & 0x00ff00)
@@ -277,7 +272,7 @@ GlassBlur::_BlurArea(uint8* bits, uint32 bytesPerRow, const clipping_rect& area,
 
 				uint32 nearMix = mix_pixels(nearRow[nearX], nearRow[farX], 1);
 				uint32 farMix = mix_pixels(farRow[nearX], farRow[farX], 1);
-				*dst++ = mix_pixels(nearMix, farMix, 1);
+				*dst++ = B_HOST_TO_LENDIAN_INT32(mix_pixels(nearMix, farMix, 1));
 			}
 		}
 	}

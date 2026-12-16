@@ -42,7 +42,12 @@ get_color_space_for_depth(uint32 depth)
 		case 30:
 			return B_RGB30;
 		case 32:
+#ifdef __powerpc__
+			// Open Firmware leaves the Mac framebuffer in native order.
+			return B_RGB32_BIG;
+#else
 			return B_RGB32;
+#endif
 	}
 
 	return 0;

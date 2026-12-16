@@ -24,14 +24,6 @@
 #include "WindowWobble.h"
 
 
-// The pixel code reads B_RGBA32 as blue, green, red and alpha bytes in memory,
-// as on every architecture RenkuOS builds for. A big-endian one would need it
-// changed.
-#if B_HOST_IS_BENDIAN
-#	error "the compositor expects B_RGBA32 pixels in little-endian order"
-#endif
-
-
 // 60 Hz, for screens where the driver can't tell
 static const bigtime_t kFrameInterval = 16667;
 
@@ -1281,6 +1273,7 @@ Compositor::_Fill(RenderingBuffer* target, const BRegion& region,
 {
 	uint32 pixel = (uint32)color.blue | ((uint32)color.green << 8)
 		| ((uint32)color.red << 16) | (255UL << 24);
+	pixel = B_HOST_TO_LENDIAN_INT32(pixel);
 
 	uint8* bits = (uint8*)target->Bits();
 	uint32 bytesPerRow = target->BytesPerRow();

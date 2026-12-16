@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <Autolock.h>
+#include <ByteOrder.h>
 
 #include <vesa/vesa_info.h>
 
@@ -722,6 +723,7 @@ HWInterface::_DrawCursor(IntRect area) const
 					d[0] = ((int)(b[0] * a + 255) >> 8) + c[0];
 					d[1] = ((int)(b[1] * a + 255) >> 8) + c[1];
 					d[2] = ((int)(b[2] * a + 255) >> 8) + c[2];
+					d[3] = 255;
 
 					s += 4;
 					c += 4;
@@ -747,6 +749,7 @@ HWInterface::_DrawCursor(IntRect area) const
 					d[0] = ((s[0] * a + 255) >> 8) + c[0];
 					d[1] = ((s[1] * a + 255) >> 8) + c[1];
 					d[2] = ((s[2] * a + 255) >> 8) + c[2];
+					d[3] = 255;
 
 					s += 4;
 					c += 4;
@@ -787,6 +790,21 @@ HWInterface::_CopyToFront(uint8* src, uint32 srcBPR, int32 x, int32 y,
 
 	// transfer, handle colorspace conversion
 	switch (frontBuffer->ColorSpace()) {
+		case B_RGB32_BIG:
+		case B_RGBA32_BIG:
+		{
+			dst += y * dstBPR + x * 4;
+			for (; y <= bottom; y++) {
+				const uint32* source = (const uint32*)src;
+				uint32* target = (uint32*)dst;
+				for (int32 left = x; left <= right; left++)
+					target[left - x] = B_SWAP_INT32(source[left - x]);
+				dst += dstBPR;
+				src += srcBPR;
+			}
+			break;
+		}
+
 		case B_RGB32:
 		case B_RGBA32:
 		{
