@@ -900,7 +900,7 @@ OverlayInode::Write(void *_cookie, off_t position, const void *buffer,
 
 	void *target = element->buffer + (position - newPosition);
 	if (ioRequest != NULL)
-		ioRequest->CopyData(0, target, length);
+		ioRequest->CopyData(ioRequest->Offset(), target, length);
 	else if (user_memcpy(target, buffer, length) < B_OK)
 		return B_BAD_ADDRESS;
 
