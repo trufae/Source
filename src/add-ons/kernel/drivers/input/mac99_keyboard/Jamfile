@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+
+SubDir HAIKU_TOP src add-ons kernel drivers input mac99_keyboard ;
+
+UsePrivateKernelHeaders ;
+UsePrivateHeaders input virtio ;
+UseHeaders [ FDirName $(HAIKU_TOP) src add-ons kernel busses virtio virtio_pci ] ;
+
+KernelAddon mac99_keyboard : mac99_keyboard.cpp ;
